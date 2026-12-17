@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "defaultBranch": "main",
+  "mergeMethod": "merge",
+  "requireIndependentReview": true,
+  "autoMergeOnChecks": false,
+  "deployTargets": []
+}
