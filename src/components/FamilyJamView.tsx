@@ -44,11 +44,36 @@ interface FamilyJamViewProps {
   onPreviewChord: (symbol: string) => void;
 }
 
-const INSTRUMENTS: Array<{ id: InstrumentId; defaultLabel: string; color: string }> = [
-  { id: 'piano', defaultLabel: 'Piano', color: 'border-amber-400/50 bg-amber-400/10 text-amber-200' },
-  { id: 'guitar', defaultLabel: 'Guitar', color: 'border-emerald-400/50 bg-emerald-400/10 text-emerald-200' },
-  { id: 'ukulele', defaultLabel: 'Ukulele', color: 'border-purple-400/50 bg-purple-400/10 text-purple-200' },
-  { id: 'vocals', defaultLabel: 'Vocals', color: 'border-rose-400/50 bg-rose-400/10 text-rose-200' },
+const INSTRUMENTS: Array<{
+  id: InstrumentId;
+  defaultLabel: string;
+  color: string;
+  supportsDifficulty: boolean;
+}> = [
+  {
+    id: 'piano',
+    defaultLabel: 'Piano',
+    color: 'border-amber-400/50 bg-amber-400/10 text-amber-200',
+    supportsDifficulty: true,
+  },
+  {
+    id: 'guitar',
+    defaultLabel: 'Guitar',
+    color: 'border-emerald-400/50 bg-emerald-400/10 text-emerald-200',
+    supportsDifficulty: true,
+  },
+  {
+    id: 'ukulele',
+    defaultLabel: 'Ukulele',
+    color: 'border-purple-400/50 bg-purple-400/10 text-purple-200',
+    supportsDifficulty: true,
+  },
+  {
+    id: 'vocals',
+    defaultLabel: 'Vocals',
+    color: 'border-rose-400/50 bg-rose-400/10 text-rose-200',
+    supportsDifficulty: false,
+  },
 ];
 
 export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
@@ -70,8 +95,24 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
   onPreviewChord,
 }) => {
   const [showPlayersConfig, setShowPlayersConfig] = useState(false);
+  const [wideTouchKeys, setWideTouchKeys] = useState(false);
+
+  const keyRange = wideTouchKeys ? { start: 53, end: 76 } : { start: 48, end: 79 };
 
   const { activeChord, nextChord, strumIndex } = useMemo(() => {
+    if (song.chords.length === 0) {
+      return {
+        activeChord: {
+          id: 'fallback',
+          symbol: 'C',
+          startBeat: 0,
+          durationBeats: 4,
+          strumPattern: ['D' as const],
+        },
+        nextChord: null,
+        strumIndex: 0,
+      };
+    }
     let idx = 0;
     for (let i = 0; i < song.chords.length; i++) {
       const c = song.chords[i];
@@ -89,6 +130,9 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
   }, [song.chords, currentBeat]);
 
   const { activeLyric, nextLyric } = useMemo(() => {
+    if (song.lyrics.length === 0) {
+      return { activeLyric: null, nextLyric: null };
+    }
     let idx = 0;
     for (let i = 0; i < song.lyrics.length; i++) {
       const line = song.lyrics[i];
@@ -109,6 +153,7 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
       .map((n) => ({ midi: n.midi, hand: n.hand, finger: n.finger }));
   }, [filteredNotes, currentBeat]);
 
+  const showPiano = settings.activeInstruments.piano;
   const showSideChords = settings.activeInstruments.guitar || settings.activeInstruments.ukulele;
   const effectiveBpm = Math.round(song.bpm * settings.tempoMultiplier);
   const progressPct = Math.min(100, Math.max(0, (currentBeat / Math.max(1, song.durationBeats)) * 100));
@@ -213,6 +258,7 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
               type="button"
               onClick={() => setShowPlayersConfig((v) => !v)}
               data-testid="configure-players-btn"
+              aria-expanded={showPlayersConfig}
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
             >
               <SlidersHorizontal className="h-4 w-4 text-amber-300" />
@@ -276,34 +322,40 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
                       value={label}
                       aria-label={`${inst.defaultLabel} player label`}
                       onChange={(e) => setPlayerLabel(inst.id, e.target.value)}
-                      className="w-28 rounded-md bg-slate-950/70 px-2 py-1 text-xs font-bold text-white focus:outline-none focus:ring-1 focus:ring-amber-400"
+                      className="min-h-[40px] w-28 rounded-lg bg-slate-950/70 px-2.5 py-1 text-xs font-bold text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
                     />
                     <button
                       type="button"
                       onClick={() => toggleInstrument(inst.id)}
-                      className={`rounded-lg px-2 py-1 text-[11px] font-extrabold ${
+                      className={`min-h-[40px] rounded-lg px-3 py-1 text-xs font-extrabold ${
                         active ? 'bg-emerald-400 text-slate-950' : 'bg-slate-800 text-slate-400'
                       }`}
                     >
                       {active ? 'Active' : 'Off'}
                     </button>
                   </div>
-                  <div className="mt-2 flex gap-1">
-                    {(['easy', 'standard', 'full'] as const).map((level) => (
-                      <button
-                        key={level}
-                        type="button"
-                        onClick={() => setDifficulty(inst.id, level)}
-                        className={`flex-1 rounded-md py-1 text-[10px] font-bold capitalize ${
-                          diff === level
-                            ? 'bg-white text-slate-950'
-                            : 'bg-slate-900/80 text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        {level}
-                      </button>
-                    ))}
-                  </div>
+                  {inst.supportsDifficulty ? (
+                    <div className="mt-2 flex gap-1">
+                      {(['easy', 'standard', 'full'] as const).map((level) => (
+                        <button
+                          key={level}
+                          type="button"
+                          onClick={() => setDifficulty(inst.id, level)}
+                          className={`min-h-[38px] flex-1 rounded-lg py-1 text-[11px] font-bold capitalize ${
+                            diff === level
+                              ? 'bg-white text-slate-950'
+                              : 'bg-slate-900/80 text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {level}
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-2.5 text-[11px] text-slate-400">
+                      Synchronized sing-along lyrics banner
+                    </p>
+                  )}
                 </div>
               );
             })}
@@ -334,29 +386,51 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
       )}
 
       {/* Main Split Stage: Piano Falling Notes + Companion Guitar/Ukulele Cards */}
-      <div className={`grid gap-3 ${showSideChords ? 'lg:grid-cols-12' : ''}`}>
-        <div className={showSideChords ? 'lg:col-span-8 xl:col-span-9' : ''}>
-          <FallingNotesCanvas
-            notes={filteredNotes}
-            currentBeat={currentBeat}
-            matchedNoteIds={matchedNoteIds}
-            showNoteLabels={settings.showNoteLabels}
-            showFingerNumbers={settings.showFingerNumbers}
-            timeSignatureTop={song.timeSignature[0]}
-            heightClass="h-52 sm:h-60 lg:h-64"
-          />
-          <PianoKeyboard
-            activeNotes={activeNotes}
-            cues={activeCues}
-            showNoteLabels={settings.showNoteLabels}
-            showFingerNumbers={settings.showFingerNumbers}
-            onNoteDown={onNoteDown}
-            onNoteUp={onNoteUp}
-          />
-        </div>
+      <div className={`grid gap-3 ${showPiano && showSideChords ? 'lg:grid-cols-12' : ''}`}>
+        {showPiano && (
+          <div className={showSideChords ? 'lg:col-span-8 xl:col-span-9' : ''}>
+            <FallingNotesCanvas
+              notes={filteredNotes}
+              currentBeat={currentBeat}
+              startMidi={keyRange.start}
+              endMidi={keyRange.end}
+              matchedNoteIds={matchedNoteIds}
+              showNoteLabels={settings.showNoteLabels}
+              showFingerNumbers={settings.showFingerNumbers}
+              timeSignatureTop={song.timeSignature[0]}
+              heightClass="h-48 sm:h-56 lg:h-60"
+              headerRight={
+                <button
+                  type="button"
+                  data-testid="piano-range-toggle"
+                  onClick={() => setWideTouchKeys((v) => !v)}
+                  className="rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  {wideTouchKeys ? 'Keys: Wide Touch (2 Oct)' : 'Keys: Standard (2.5 Oct)'}
+                </button>
+              }
+            />
+            <PianoKeyboard
+              startMidi={keyRange.start}
+              endMidi={keyRange.end}
+              activeNotes={activeNotes}
+              cues={activeCues}
+              showNoteLabels={settings.showNoteLabels}
+              showFingerNumbers={settings.showFingerNumbers}
+              onNoteDown={onNoteDown}
+              onNoteUp={onNoteUp}
+            />
+          </div>
+        )}
 
         {showSideChords && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-1 xl:col-span-3">
+          <div
+            className={
+              showPiano
+                ? 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-1 xl:col-span-3'
+                : 'grid grid-cols-1 gap-3 sm:grid-cols-2'
+            }
+          >
             {settings.activeInstruments.guitar && (
               <ChordDiagramCard
                 instrument="guitar"
@@ -365,6 +439,7 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
                 nextChordSymbol={nextChord?.symbol}
                 strumPattern={activeChord.strumPattern}
                 activeStrumIndex={strumIndex}
+                simplified={settings.playerDifficulties.guitar === 'easy'}
                 accentClass="border-emerald-500/40"
                 onStrumPreview={() => onPreviewChord(activeChord.symbol)}
               />
@@ -377,6 +452,7 @@ export const FamilyJamView: React.FC<FamilyJamViewProps> = ({
                 nextChordSymbol={nextChord?.symbol}
                 strumPattern={activeChord.strumPattern}
                 activeStrumIndex={strumIndex}
+                simplified={settings.playerDifficulties.ukulele === 'easy'}
                 accentClass="border-purple-500/40"
                 onStrumPreview={() => onPreviewChord(activeChord.symbol)}
               />

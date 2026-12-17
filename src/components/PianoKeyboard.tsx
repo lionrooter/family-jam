@@ -69,6 +69,7 @@ interface PianoKeyboardProps {
   showNoteLabels?: boolean;
   showFingerNumbers?: boolean;
   compact?: boolean;
+  largeLabels?: boolean;
   onNoteDown: (midi: number, source: 'touch') => void;
   onNoteUp: (midi: number, source: 'touch') => void;
 }
@@ -81,6 +82,7 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
   showNoteLabels = true,
   showFingerNumbers = true,
   compact = false,
+  largeLabels = false,
   onNoteDown,
   onNoteUp,
 }) => {
@@ -181,10 +183,12 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
           >
             {showFingerNumbers && cue?.finger && (
               <span
-                className={`mb-1 flex h-6 w-6 items-center justify-center rounded-full text-xs font-extrabold shadow ${
+                className={`mb-1 flex items-center justify-center rounded-full font-black shadow ${
+                  largeLabels ? 'h-8 w-8 text-base' : 'h-6 w-6 text-xs'
+                } ${
                   cue.hand === 'right'
-                    ? 'bg-amber-600 text-white'
-                    : 'bg-sky-600 text-white'
+                    ? 'bg-amber-950 text-amber-100 ring-1 ring-amber-300/60'
+                    : 'bg-sky-950 text-sky-100 ring-1 ring-sky-300/60'
                 }`}
               >
                 {cue.finger}
@@ -192,8 +196,10 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
             )}
             {showNoteLabels && (
               <span
-                className={`text-[10px] font-bold tracking-tight sm:text-xs ${
-                  key.label.startsWith('C') ? 'text-slate-950 font-extrabold' : 'opacity-80'
+                className={`font-bold tracking-tight ${
+                  largeLabels ? 'text-sm sm:text-base' : 'text-[10px] sm:text-xs'
+                } ${
+                  key.label.startsWith('C') ? 'text-slate-950 font-black' : 'text-slate-800'
                 }`}
               >
                 {key.label}
@@ -253,12 +259,16 @@ export const PianoKeyboard: React.FC<PianoKeyboardProps> = ({
             className={`absolute top-0 z-10 flex h-[61%] flex-col items-center justify-end rounded-b-lg border pb-1.5 shadow-lg transition-colors duration-75 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${bgClass}`}
           >
             {showFingerNumbers && cue?.finger && (
-              <span className="mb-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-slate-950/90 text-[10px] font-extrabold text-white">
+              <span
+                className={`mb-0.5 flex items-center justify-center rounded-full bg-slate-950 font-black text-white ring-1 ring-white/50 ${
+                  largeLabels ? 'h-7 w-7 text-sm' : 'h-5 w-5 text-[10px]'
+                }`}
+              >
                 {cue.finger}
               </span>
             )}
             {showNoteLabels && !compact && (
-              <span className="text-[9px] font-semibold opacity-80">
+              <span className={largeLabels ? 'text-xs font-bold text-slate-100' : 'text-[9px] font-semibold opacity-90'}>
                 {key.label.replace(/\d+$/, '')}
               </span>
             )}

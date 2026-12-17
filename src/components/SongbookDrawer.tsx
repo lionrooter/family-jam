@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Music2, Search, Sparkles, X } from 'lucide-react';
 import type { Song, SongProgress } from '../types/music';
 
@@ -6,6 +6,7 @@ interface SongbookDrawerProps {
   open: boolean;
   songs: Song[];
   currentSongId: string;
+  isPlaying: boolean;
   progress: Record<string, SongProgress>;
   onSelectSong: (songId: string) => void;
   onClose: () => void;
@@ -15,12 +16,53 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
   open,
   songs,
   currentSongId,
+  isPlaying,
   progress,
   onSelectSong,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<'all' | Song['level']>('all');
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
+  }, [open, onClose]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -45,11 +87,17 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
       aria-modal="true"
       aria-label="Songbook library"
       data-testid="songbook-drawer"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="flex h-full w-full max-w-xl flex-col border-l border-slate-700/80 bg-slate-900 shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="flex h-full w-full max-w-xl flex-col border-l border-slate-700/80 bg-slate-900 shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300">
               <Music2 className="h-5 w-5" />
             </div>
             <div>
@@ -63,7 +111,7 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close songbook"
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-800 text-slate-200 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             <X className="h-5 w-5" />
           </button>
@@ -74,12 +122,13 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
           <label className="relative block">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
+              ref={searchInputRef}
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search title, tag, or style (e.g. waltz, classical, kids)…"
               data-testid="songbook-search"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pr-4 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+              className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 py-2.5 pr-4 pl-10 text-sm text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
             />
           </label>
 
@@ -89,7 +138,7 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
                 key={lvl}
                 type="button"
                 onClick={() => setLevelFilter(lvl)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-bold capitalize transition ${
+                className={`min-h-[44px] rounded-full px-4 py-2 text-xs font-bold capitalize transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                   levelFilter === lvl
                     ? 'bg-amber-400 text-slate-950'
                     : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -120,7 +169,7 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
                   setQuery('');
                   setLevelFilter('all');
                 }}
-                className="mt-4 rounded-xl bg-amber-400 px-4 py-2 text-sm font-bold text-slate-950 hover:bg-amber-300"
+                className="mt-4 min-h-[44px] rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-slate-950 hover:bg-amber-300"
               >
                 Reset Songbook Filters
               </button>
@@ -138,7 +187,7 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
                     onSelectSong(song.id);
                     onClose();
                   }}
-                  className={`w-full rounded-2xl border p-4 text-left transition ${
+                  className={`w-full rounded-2xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
                     selected
                       ? 'border-amber-400 bg-amber-400/10 shadow-lg shadow-amber-500/10'
                       : 'border-slate-800 bg-slate-950/70 hover:border-slate-600 hover:bg-slate-800/70'
@@ -150,7 +199,7 @@ export const SongbookDrawer: React.FC<SongbookDrawerProps> = ({
                         <h3 className="text-base font-extrabold text-white">{song.title}</h3>
                         {selected && (
                           <span className="rounded-full bg-amber-400 px-2 py-0.5 text-[10px] font-black uppercase text-slate-950">
-                            Playing
+                            {isPlaying ? 'Playing' : 'Selected'}
                           </span>
                         )}
                       </div>

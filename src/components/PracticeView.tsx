@@ -113,7 +113,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
       setCameraEnabled(true);
       setCameraStatus('Local-only overhead camera preview active (never recorded or uploaded).');
       window.requestAnimationFrame(() => {
-        if (videoRef.current) {
+        if (videoRef.current && cameraStreamRef.current === stream) {
           videoRef.current.srcObject = stream;
         }
       });
@@ -202,7 +202,7 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
                   key={preset}
                   type="button"
                   onClick={() => onUpdateSettings({ tempoMultiplier: preset })}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-bold ${
+                  className={`min-h-[44px] min-w-[52px] rounded-xl px-3 py-2 text-xs font-bold ${
                     Math.abs(settings.tempoMultiplier - preset) < 0.01
                       ? 'bg-amber-400 text-slate-950'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
@@ -302,7 +302,9 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
               <div className="text-[10px] font-bold text-slate-400">Best Streak</div>
             </div>
             <div className="rounded-xl bg-slate-950/75 p-2">
-              <div className="text-lg font-black text-white">{songStat?.bestHarmony ?? score.harmonyPercent}%</div>
+              <div className="text-lg font-black text-white">
+                {songStat ? `${songStat.bestHarmony}%` : '—'}
+              </div>
               <div className="text-[10px] font-bold text-slate-400">Best Score</div>
             </div>
           </div>

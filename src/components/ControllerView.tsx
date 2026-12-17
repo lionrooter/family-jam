@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Minus,
   Music2,
@@ -12,13 +12,15 @@ import {
   Waves,
 } from 'lucide-react';
 import type { AppMode, RemoteCommand, RoomSharedState, Song } from '../types/music';
-import type { SyncTransport } from '../sync/roomSync';
+import { isValidRoomCode, type SyncTransport } from '../sync/roomSync';
 
 interface ControllerViewProps {
   songs: Song[];
   roomCode: string;
   syncTransport: SyncTransport;
   peerCount: number;
+  displayCount: number;
+  displayConfirmed: boolean;
   remoteState: RoomSharedState;
   onChangeRoomCode: (code: string) => void;
   onSendCommand: (cmd: RemoteCommand) => void;
@@ -29,19 +31,48 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
   roomCode,
   syncTransport,
   peerCount,
+  displayCount,
+  displayConfirmed,
   remoteState,
   onChangeRoomCode,
   onSendCommand,
 }) => {
   const [draftCode, setDraftCode] = useState(roomCode);
+  const [codeError, setCodeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftCode(roomCode);
+    setCodeError(null);
+  }, [roomCode]);
+
   const currentSong = songs.find((s) => s.id === remoteState.songId) ?? songs[0];
   const tempoPct = Math.round(remoteState.tempoMultiplier * 100);
   const effectiveBpm = Math.round(currentSong.bpm * remoteState.tempoMultiplier);
+  const isPairedWithDisplay =
+    (syncTransport === 'websocket' && (displayCount > 0 || (peerCount > 1 && displayConfirmed))) ||
+    (syncTransport === 'broadcast' && displayConfirmed);
 
   const adjustTempo = (deltaPct: number) => {
     const nextPct = Math.max(50, Math.min(125, tempoPct + deltaPct));
     onSendCommand({ action: 'setTempo', tempoMultiplier: nextPct / 100 });
   };
+
+  let statusLabel = 'Disconnected';
+  let statusClass = 'bg-rose-500/20 text-rose-200';
+  if (syncTransport === 'connecting') {
+    statusLabel = 'Connecting…';
+    statusClass = 'bg-slate-800 text-slate-300';
+  } else if (isPairedWithDisplay) {
+    statusLabel =
+      syncTransport === 'websocket' ? `Synced (${peerCount})` : 'Local Tab Synced';
+    statusClass = 'bg-emerald-400/20 text-emerald-300';
+  } else if (syncTransport === 'websocket') {
+    statusLabel = 'Waiting for Display…';
+    statusClass = 'bg-amber-400/20 text-amber-200';
+  } else if (syncTransport === 'broadcast') {
+    statusLabel = 'Waiting for Local Tab…';
+    statusClass = 'bg-sky-400/20 text-sky-200';
+  }
 
   return (
     <div className="mx-auto max-w-md space-y-3.5 pb-6" data-testid="controller-view">
@@ -55,21 +86,11 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
             <h1 className="text-lg font-black text-white">Piano Bench Remote</h1>
           </div>
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold ${
-              syncTransport === 'websocket'
-                ? 'bg-emerald-400/20 text-emerald-300'
-                : syncTransport === 'broadcast'
-                ? 'bg-sky-400/20 text-sky-300'
-                : 'bg-slate-800 text-slate-400'
-            }`}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold ${statusClass}`}
             data-testid="controller-sync-status"
           >
             <Radio className="h-3.5 w-3.5" />
-            {syncTransport === 'websocket'
-              ? `Synced (${peerCount})`
-              : syncTransport === 'broadcast'
-              ? 'Local Tab Sync'
-              : 'Connecting…'}
+            {statusLabel}
           </span>
         </div>
 
@@ -77,17 +98,25 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
           className="mt-3 flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            onChangeRoomCode(draftCode);
+            if (!isValidRoomCode(draftCode)) {
+              setCodeError('Enter a 3–12 character room code (letters & numbers).');
+              return;
+            }
+            setCodeError(null);
+            onChangeRoomCode(draftCode.trim().toUpperCase());
           }}
         >
           <input
             type="text"
             value={draftCode}
-            onChange={(e) => setDraftCode(e.target.value.toUpperCase())}
+            onChange={(e) => {
+              setDraftCode(e.target.value.toUpperCase());
+              setCodeError(null);
+            }}
             maxLength={12}
             aria-label="Room pairing code"
             data-testid="controller-room-input"
-            placeholder="Room code (e.g. JAM4)"
+            placeholder="Room code (e.g. SYNC9)"
             className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-sm font-black tracking-widest text-white uppercase focus:border-amber-400 focus:outline-none"
           />
           <button
@@ -98,13 +127,26 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
             Join
           </button>
         </form>
+        {codeError && (
+          <p className="mt-1.5 text-xs font-semibold text-rose-300" role="alert">
+            {codeError}
+          </p>
+        )}
+        {!isPairedWithDisplay && (
+          <p className="mt-2 text-xs text-slate-400" data-testid="controller-unpaired-hint">
+            Open Family Jam or Kiosk with room <strong className="text-amber-300">{roomCode}</strong> on
+            your display screen to pair live controls.
+          </p>
+        )}
       </section>
 
       {/* Now Playing & Big Transport Buttons */}
       <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 shadow-xl">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-[11px] font-bold uppercase text-slate-400">Now Selected</div>
+            <div className="text-[11px] font-bold uppercase text-slate-400">
+              {isPairedWithDisplay ? 'Display Status' : 'Not Yet Paired'}
+            </div>
             <div
               className="truncate text-lg font-black text-white"
               data-testid="controller-active-song"
@@ -113,7 +155,7 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
             </div>
           </div>
           <span className="shrink-0 rounded-lg bg-slate-800 px-2.5 py-1 text-xs font-extrabold text-amber-300">
-            {remoteState.isPlaying ? 'Playing' : 'Paused'}
+            {!isPairedWithDisplay ? 'Standby' : remoteState.isPlaying ? 'Playing' : 'Paused'}
           </span>
         </div>
 
@@ -121,24 +163,30 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
           <button
             type="button"
             data-testid="controller-play-pause"
+            disabled={!isPairedWithDisplay}
             onClick={() =>
               onSendCommand({ action: remoteState.isPlaying ? 'pause' : 'play' })
             }
-            className={`col-span-2 flex min-h-[58px] items-center justify-center gap-2 rounded-2xl text-base font-black shadow-lg ${
-              remoteState.isPlaying
+            className={`col-span-2 flex min-h-[58px] items-center justify-center gap-2 rounded-2xl text-base font-black shadow-lg disabled:opacity-45 ${
+              remoteState.isPlaying && isPairedWithDisplay
                 ? 'bg-amber-400 text-slate-950 active:scale-[0.98]'
                 : 'bg-emerald-400 text-slate-950 active:scale-[0.98]'
             }`}
           >
-            {remoteState.isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
-            {remoteState.isPlaying ? 'Pause' : 'Play'}
+            {remoteState.isPlaying && isPairedWithDisplay ? (
+              <Pause className="h-5 w-5" />
+            ) : (
+              <Play className="h-5 w-5" />
+            )}
+            {remoteState.isPlaying && isPairedWithDisplay ? 'Pause' : 'Play'}
           </button>
 
           <button
             type="button"
             data-testid="controller-restart"
+            disabled={!isPairedWithDisplay}
             onClick={() => onSendCommand({ action: 'restart' })}
-            className="flex min-h-[58px] flex-col items-center justify-center rounded-2xl border border-slate-700 bg-slate-800 text-xs font-bold text-slate-200 active:scale-[0.98]"
+            className="flex min-h-[58px] flex-col items-center justify-center rounded-2xl border border-slate-700 bg-slate-800 text-xs font-bold text-slate-200 active:scale-[0.98] disabled:opacity-45"
           >
             <RotateCcw className="mb-0.5 h-5 w-5" />
             Restart
@@ -150,9 +198,10 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
           <button
             type="button"
             data-testid="controller-tempo-down"
+            disabled={!isPairedWithDisplay}
             onClick={() => adjustTempo(-10)}
             aria-label="Decrease tempo"
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-800 text-white hover:bg-slate-700"
+            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-800 text-white hover:bg-slate-700 disabled:opacity-45"
           >
             <Minus className="h-5 w-5" />
           </button>
@@ -165,20 +214,24 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
           <button
             type="button"
             data-testid="controller-tempo-up"
+            disabled={!isPairedWithDisplay}
             onClick={() => adjustTempo(10)}
             aria-label="Increase tempo"
-            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-800 text-white hover:bg-slate-700"
+            className="flex h-11 w-11 items-center justify-center rounded-xl bg-slate-800 text-white hover:bg-slate-700 disabled:opacity-45"
           >
             <Plus className="h-5 w-5" />
           </button>
         </div>
 
-        {/* Audio & Display Mode Toggles */}
+        {/* Audio & Display Mode Toggles (explicit boolean commands) */}
         <div className="mt-3 grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => onSendCommand({ action: 'toggleBacking' })}
-            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border text-xs font-bold ${
+            disabled={!isPairedWithDisplay}
+            onClick={() =>
+              onSendCommand({ action: 'setBacking', enabled: !remoteState.backingTrackEnabled })
+            }
+            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border text-xs font-bold disabled:opacity-45 ${
               remoteState.backingTrackEnabled
                 ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
                 : 'border-slate-700 bg-slate-800 text-slate-400'
@@ -190,8 +243,11 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onSendCommand({ action: 'toggleMetronome' })}
-            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border text-xs font-bold ${
+            disabled={!isPairedWithDisplay}
+            onClick={() =>
+              onSendCommand({ action: 'setMetronome', enabled: !remoteState.metronomeEnabled })
+            }
+            className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border text-xs font-bold disabled:opacity-45 ${
               remoteState.metronomeEnabled
                 ? 'border-amber-400/50 bg-amber-400/15 text-amber-200'
                 : 'border-slate-700 bg-slate-800 text-slate-400'
@@ -220,9 +276,10 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
               <button
                 key={mode}
                 type="button"
+                disabled={!isPairedWithDisplay}
                 data-testid={`controller-mode-${mode}`}
                 onClick={() => onSendCommand({ action: 'setMode', mode })}
-                className={`min-h-[42px] rounded-xl px-2 py-2 text-xs font-extrabold ${
+                className={`min-h-[44px] rounded-xl px-2 py-2 text-xs font-extrabold disabled:opacity-45 ${
                   remoteState.mode === mode
                     ? 'bg-amber-400 text-slate-950'
                     : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -255,9 +312,10 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
               <button
                 key={song.id}
                 type="button"
+                disabled={!isPairedWithDisplay}
                 data-testid={`controller-song-${song.id}`}
                 onClick={() => onSendCommand({ action: 'selectSong', songId: song.id })}
-                className={`flex min-h-[50px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition ${
+                className={`flex min-h-[50px] w-full items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition disabled:opacity-45 ${
                   active
                     ? 'border-amber-400 bg-amber-400/15 text-white'
                     : 'border-slate-800 bg-slate-950/75 text-slate-200 hover:border-slate-600'

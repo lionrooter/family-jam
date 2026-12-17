@@ -58,8 +58,16 @@ export const LearnView: React.FC<LearnViewProps> = ({
   onNoteDown,
   onNoteUp,
 }) => {
-  const currentStep = learnSteps[currentStepIndex] ?? null;
-  const lessonComplete = learnSteps.length > 0 && currentStepIndex >= learnSteps.length;
+  // In Wait-for-Note mode, track explicit step index; in flowing mode, derive active step from playback beat.
+  const effectiveStepIndex = useMemo(() => {
+    if (settings.waitForNote || learnSteps.length === 0) return currentStepIndex;
+    if (currentBeat >= song.durationBeats - 0.05) return learnSteps.length;
+    const found = learnSteps.findIndex((s) => s.beat >= currentBeat - 0.2);
+    return found === -1 ? learnSteps.length : found;
+  }, [settings.waitForNote, currentStepIndex, learnSteps, currentBeat, song.durationBeats]);
+
+  const currentStep = learnSteps[effectiveStepIndex] ?? null;
+  const lessonComplete = learnSteps.length > 0 && effectiveStepIndex >= learnSteps.length;
 
   const cues: KeyCue[] = useMemo(() => {
     if (!currentStep) return [];
@@ -72,7 +80,7 @@ export const LearnView: React.FC<LearnViewProps> = ({
 
   const progressPct =
     learnSteps.length > 0
-      ? Math.min(100, Math.round((currentStepIndex / learnSteps.length) * 100))
+      ? Math.min(100, Math.round((effectiveStepIndex / learnSteps.length) * 100))
       : 0;
 
   return (
@@ -189,7 +197,7 @@ export const LearnView: React.FC<LearnViewProps> = ({
               <Sparkles className="h-4 w-4 text-amber-300" />
               <span className="text-xs font-semibold text-amber-200">{lastEncouragement}</span>
               <span className="ml-auto text-xs font-bold text-slate-400" data-testid="learn-step-counter">
-                Step {Math.min(currentStepIndex + 1, learnSteps.length)} / {learnSteps.length} ({progressPct}%)
+                Step {Math.min(effectiveStepIndex + 1, learnSteps.length)} / {learnSteps.length} ({progressPct}%)
               </span>
             </div>
             <div className="h-2 overflow-hidden rounded-full bg-slate-800">

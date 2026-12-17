@@ -1,16 +1,34 @@
-import type { RemoteCommand, RoomSharedState } from '../types/music';
+import type { AppMode, RemoteCommand, RoomSharedState } from '../types/music';
+import { SONGS } from '../data/songs';
 
 export type SyncTransport = 'websocket' | 'broadcast' | 'connecting' | 'offline';
+export type SyncRole = 'display' | 'controller';
+
+export interface RoomSyncStatus {
+  transport: SyncTransport;
+  peerCount: number;
+  displayCount: number;
+  roomCode: string;
+}
 
 export interface RoomSyncCallbacks {
   onState: (state: RoomSharedState) => void;
   onCommand: (command: RemoteCommand) => void;
-  onStatus: (status: { transport: SyncTransport; peerCount: number; roomCode: string }) => void;
+  onStatus: (status: RoomSyncStatus) => void;
+}
+
+const VALID_MODES = new Set<AppMode>(['jam', 'learn', 'practice', 'tuner', 'kiosk', 'controller']);
+const VALID_SONG_IDS = new Set(SONGS.map((s) => s.id));
+const ROOM_CODE_RE = /^[A-Z0-9]{3,12}$/;
+
+export function isValidRoomCode(raw: string): boolean {
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return ROOM_CODE_RE.test(cleaned);
 }
 
 export function normalizeRoomCode(raw: string): string {
   const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
-  return cleaned.length >= 3 ? cleaned : 'JAM4';
+  return ROOM_CODE_RE.test(cleaned) ? cleaned : generateRoomCode();
 }
 
 export function generateRoomCode(): string {
@@ -22,8 +40,85 @@ export function generateRoomCode(): string {
   return code;
 }
 
+function validateCommand(raw: unknown): RemoteCommand | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const c = raw as Record<string, unknown>;
+  switch (c.action) {
+    case 'play':
+    case 'pause':
+    case 'restart':
+      return { action: c.action };
+    case 'selectSong':
+      if (typeof c.songId === 'string' && VALID_SONG_IDS.has(c.songId)) {
+        return { action: 'selectSong', songId: c.songId };
+      }
+      return null;
+    case 'setMode':
+      if (typeof c.mode === 'string' && VALID_MODES.has(c.mode as AppMode)) {
+        return { action: 'setMode', mode: c.mode as AppMode };
+      }
+      return null;
+    case 'setTempo':
+      if (typeof c.tempoMultiplier === 'number' && Number.isFinite(c.tempoMultiplier)) {
+        return {
+          action: 'setTempo',
+          tempoMultiplier: Math.max(0.5, Math.min(1.25, c.tempoMultiplier)),
+        };
+      }
+      return null;
+    case 'setBacking':
+      if (typeof c.enabled === 'boolean') {
+        return { action: 'setBacking', enabled: c.enabled };
+      }
+      return null;
+    case 'setMetronome':
+      if (typeof c.enabled === 'boolean') {
+        return { action: 'setMetronome', enabled: c.enabled };
+      }
+      return null;
+    case 'setLoopSection':
+      if (c.sectionId === null || typeof c.sectionId === 'string') {
+        return { action: 'setLoopSection', sectionId: c.sectionId };
+      }
+      return null;
+    default:
+      return null;
+  }
+}
+
+function validateSharedState(raw: unknown): RoomSharedState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const s = raw as Record<string, unknown>;
+  if (typeof s.mode !== 'string' || !VALID_MODES.has(s.mode as AppMode)) return null;
+  if (typeof s.songId !== 'string' || !VALID_SONG_IDS.has(s.songId)) return null;
+  if (typeof s.isPlaying !== 'boolean') return null;
+  if (typeof s.tempoMultiplier !== 'number' || !Number.isFinite(s.tempoMultiplier)) return null;
+
+  return {
+    mode: s.mode as AppMode,
+    songId: s.songId,
+    isPlaying: s.isPlaying,
+    tempoMultiplier: Math.max(0.5, Math.min(1.25, s.tempoMultiplier)),
+    currentBeat:
+      typeof s.currentBeat === 'number' && Number.isFinite(s.currentBeat)
+        ? Math.max(0, s.currentBeat)
+        : 0,
+    backingTrackEnabled: typeof s.backingTrackEnabled === 'boolean' ? s.backingTrackEnabled : true,
+    metronomeEnabled: typeof s.metronomeEnabled === 'boolean' ? s.metronomeEnabled : false,
+    waitForNote: typeof s.waitForNote === 'boolean' ? s.waitForNote : true,
+    loopSectionId: typeof s.loopSectionId === 'string' ? s.loopSectionId : null,
+    harmonyPercent:
+      typeof s.harmonyPercent === 'number' && Number.isFinite(s.harmonyPercent)
+        ? Math.max(0, Math.min(100, s.harmonyPercent))
+        : 100,
+    updatedAt:
+      typeof s.updatedAt === 'number' && Number.isFinite(s.updatedAt) ? s.updatedAt : Date.now(),
+  };
+}
+
 export class RoomSyncClient {
   private roomCode: string;
+  private role: SyncRole;
   private callbacks: RoomSyncCallbacks;
   private ws: WebSocket | null = null;
   private channel: BroadcastChannel | null = null;
@@ -31,17 +126,41 @@ export class RoomSyncClient {
   private destroyed = false;
   private transport: SyncTransport = 'connecting';
   private peerCount = 1;
+  private displayCount = 0;
+  private seenMsgIds: string[] = [];
+  private seenSet = new Set<string>();
+  private seq = 0;
+  private readonly clientId = Math.random().toString(36).slice(2, 10);
 
-  constructor(roomCode: string, callbacks: RoomSyncCallbacks) {
+  constructor(roomCode: string, role: SyncRole, callbacks: RoomSyncCallbacks) {
     this.roomCode = normalizeRoomCode(roomCode);
+    this.role = role;
+    this.displayCount = role === 'display' ? 1 : 0;
     this.callbacks = callbacks;
     this.start();
+  }
+
+  private nextMsgId(): string {
+    this.seq++;
+    return `${this.clientId}-${this.seq}`;
+  }
+
+  private rememberMsgId(id: string): boolean {
+    if (this.seenSet.has(id)) return false;
+    this.seenSet.add(id);
+    this.seenMsgIds.push(id);
+    if (this.seenMsgIds.length > 200) {
+      const oldest = this.seenMsgIds.shift();
+      if (oldest) this.seenSet.delete(oldest);
+    }
+    return true;
   }
 
   private emitStatus(): void {
     this.callbacks.onStatus({
       transport: this.transport,
       peerCount: this.peerCount,
+      displayCount: this.displayCount,
       roomCode: this.roomCode,
     });
   }
@@ -69,7 +188,9 @@ export class RoomSyncClient {
     }
 
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws?room=${encodeURIComponent(this.roomCode)}`;
+    const wsUrl = `${protocol}//${window.location.host}/ws?room=${encodeURIComponent(
+      this.roomCode
+    )}&role=${encodeURIComponent(this.role)}`;
     this.transport = 'connecting';
     this.emitStatus();
 
@@ -100,6 +221,8 @@ export class RoomSyncClient {
         if (this.destroyed) return;
         this.ws = null;
         this.transport = this.channel ? 'broadcast' : 'offline';
+        this.peerCount = 1;
+        this.displayCount = this.role === 'display' ? 1 : 0;
         this.emitStatus();
         this.reconnectTimer = window.setTimeout(() => this.connectWebSocket(), 3500);
       };
@@ -116,18 +239,38 @@ export class RoomSyncClient {
   private handleIncoming(msg: unknown): void {
     if (!msg || typeof msg !== 'object') return;
     const record = msg as Record<string, unknown>;
+
+    if (typeof record.msgId === 'string' && !this.rememberMsgId(record.msgId)) {
+      return;
+    }
+
     if (record.type === 'peers' && typeof record.count === 'number') {
       this.peerCount = record.count;
+      if (typeof record.displayCount === 'number') {
+        this.displayCount = record.displayCount;
+      }
       this.emitStatus();
-    } else if (record.type === 'state' && record.payload && typeof record.payload === 'object') {
-      this.callbacks.onState(record.payload as RoomSharedState);
-    } else if (record.type === 'command' && record.payload && typeof record.payload === 'object') {
-      this.callbacks.onCommand(record.payload as RemoteCommand);
+    } else if (record.type === 'state') {
+      const valid = validateSharedState(record.payload);
+      if (valid) {
+        if (this.displayCount === 0) {
+          this.displayCount = 1;
+          this.emitStatus();
+        }
+        this.callbacks.onState(valid);
+      }
+    } else if (record.type === 'command') {
+      const valid = validateCommand(record.payload);
+      if (valid) {
+        this.callbacks.onCommand(valid);
+      }
     }
   }
 
   publishState(state: RoomSharedState): void {
-    const packet = { type: 'state', room: this.roomCode, payload: state };
+    const msgId = this.nextMsgId();
+    this.rememberMsgId(msgId);
+    const packet = { type: 'state', room: this.roomCode, msgId, payload: state };
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(packet));
     }
@@ -135,7 +278,9 @@ export class RoomSyncClient {
   }
 
   sendCommand(command: RemoteCommand): void {
-    const packet = { type: 'command', room: this.roomCode, payload: command };
+    const msgId = this.nextMsgId();
+    this.rememberMsgId(msgId);
+    const packet = { type: 'command', room: this.roomCode, msgId, payload: command };
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(packet));
     }

@@ -19,6 +19,8 @@ export interface MicStateSnapshot {
   sampleRate: number;
 }
 
+const UI_EMIT_INTERVAL_MS = 48; // ~20 Hz UI updates to keep iPad main thread crisp
+
 export class MicrophonePitchInput {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -31,6 +33,9 @@ export class MicrophonePitchInput {
   private engine: MicStateSnapshot['engine'] = 'none';
   private message = 'Microphone off. Tap Enable Microphone to tune or detect acoustic instruments.';
   private rms = 0;
+  private startGeneration = 0;
+  private lastUiEmitAt = 0;
+  private lastEmittedMidi: number | null = null;
 
   private onPitch: (reading: PitchReading | null) => void;
   private onStateChange: (state: MicStateSnapshot) => void;
@@ -61,7 +66,31 @@ export class MicrophonePitchInput {
     this.rms = Math.min(1, Math.sqrt(sumSq / samples.length) * 3.5);
     const raw = detectPitchMPM(samples, sampleRate);
     const smoothed = this.smoother.push(raw);
-    this.onPitch(smoothed);
+
+    const nextMidi = smoothed ? smoothed.nearestMidi : null;
+    const transitionChanged = nextMidi !== this.lastEmittedMidi;
+    const now = performance.now();
+
+    // Always emit note onset/release/pitch-change transitions immediately; throttle steady-state meter updates to ~20 Hz.
+    if (transitionChanged || now - this.lastUiEmitAt >= UI_EMIT_INTERVAL_MS) {
+      this.lastUiEmitAt = now;
+      this.lastEmittedMidi = nextMidi;
+      this.emitState();
+      this.onPitch(smoothed);
+    }
+  }
+
+  async resumeIfNeeded(): Promise<void> {
+    if (!this.ctx || this.status !== 'listening') return;
+    if (this.ctx.state !== 'running') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        this.status = 'error';
+        this.message = 'Microphone audio was interrupted. Tap Retry to resume.';
+        this.emitState();
+      }
+    }
   }
 
   async start(): Promise<boolean> {
@@ -87,12 +116,14 @@ export class MicrophonePitchInput {
       return false;
     }
 
+    const gen = ++this.startGeneration;
     this.status = 'starting';
     this.message = 'Requesting microphone permission…';
     this.emitState();
 
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -101,6 +132,7 @@ export class MicrophonePitchInput {
         video: false,
       });
     } catch (err) {
+      if (gen !== this.startGeneration) return false;
       const name = err instanceof Error ? err.name : '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         this.status = 'permission-denied';
@@ -119,13 +151,36 @@ export class MicrophonePitchInput {
       return false;
     }
 
+    // If stop() was called while getUserMedia was pending, release tracks immediately.
+    if (gen !== this.startGeneration) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+
+    this.stream = stream;
+    for (const track of stream.getAudioTracks()) {
+      track.onended = () => {
+        if (gen !== this.startGeneration) return;
+        this.cleanupResources();
+        this.status = 'error';
+        this.engine = 'none';
+        this.message = 'Microphone input ended (device disconnected or tab backgrounded). Tap Retry to reconnect.';
+        this.onPitch(null);
+        this.emitState();
+      };
+    }
+
     try {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: 'interactive' });
-      if (this.ctx.state === 'suspended') {
+      if (this.ctx.state !== 'running') {
         await this.ctx.resume();
+      }
+      if (gen !== this.startGeneration) {
+        this.cleanupResources();
+        return false;
       }
 
       this.sourceNode = this.ctx.createMediaStreamSource(this.stream);
@@ -137,8 +192,12 @@ export class MicrophonePitchInput {
       if (this.ctx.audioWorklet) {
         try {
           await this.ctx.audioWorklet.addModule('/worklets/pitch-processor.js');
+          if (gen !== this.startGeneration || !this.ctx || !this.sourceNode || !this.silentGain) {
+            this.cleanupResources();
+            return false;
+          }
           const node = new AudioWorkletNode(this.ctx, 'pitch-frame-processor', {
-            processorOptions: { frameSize: 2048, hopSize: 512 },
+            processorOptions: { frameSize: 2048, hopSize: 1024 },
           });
           node.port.onmessage = (event) => {
             const payload = event.data;
@@ -165,8 +224,9 @@ export class MicrophonePitchInput {
       this.emitState();
       return true;
     } catch (err) {
-      this.stop();
+      this.cleanupResources();
       this.status = 'error';
+      this.engine = 'none';
       this.message = `Audio pipeline failed to initialize: ${err instanceof Error ? err.message : 'unknown error'}`;
       this.emitState();
       return false;
@@ -188,7 +248,7 @@ export class MicrophonePitchInput {
     this.engine = 'script-fallback';
   }
 
-  stop(): void {
+  private cleanupResources(): void {
     if (this.workletNode) {
       this.workletNode.port.onmessage = null;
       this.workletNode.disconnect();
@@ -208,7 +268,10 @@ export class MicrophonePitchInput {
       this.silentGain = null;
     }
     if (this.stream) {
-      this.stream.getTracks().forEach((track) => track.stop());
+      this.stream.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
       this.stream = null;
     }
     if (this.ctx) {
@@ -217,6 +280,12 @@ export class MicrophonePitchInput {
     }
     this.smoother.reset();
     this.rms = 0;
+    this.lastEmittedMidi = null;
+  }
+
+  stop(): void {
+    this.startGeneration++;
+    this.cleanupResources();
     this.engine = 'none';
     this.status = 'idle';
     this.message = 'Microphone stopped.';

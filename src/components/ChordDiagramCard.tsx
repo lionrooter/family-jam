@@ -9,6 +9,7 @@ interface ChordDiagramCardProps {
   nextChordSymbol?: string | null;
   strumPattern: StrumDirection[];
   activeStrumIndex: number;
+  simplified?: boolean;
   accentClass?: string;
   onStrumPreview?: () => void;
 }
@@ -20,6 +21,7 @@ export const ChordDiagramCard: React.FC<ChordDiagramCardProps> = ({
   nextChordSymbol,
   strumPattern,
   activeStrumIndex,
+  simplified = false,
   accentClass = 'border-emerald-500/40',
   onStrumPreview,
 }) => {
@@ -169,29 +171,38 @@ export const ChordDiagramCard: React.FC<ChordDiagramCardProps> = ({
 
       {/* Strum pattern bar */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5" aria-label="Strumming pattern">
-          {strumPattern.map((step, i) => {
-            const isActive = i === activeStrumIndex % strumPattern.length;
-            const symbol = step === 'D' ? '↓' : step === 'U' ? '↑' : '·';
-            return (
-              <span
-                key={i}
-                className={`flex h-7 w-7 items-center justify-center rounded-lg text-sm font-black transition-transform ${
-                  isActive
-                    ? 'scale-110 bg-amber-400 text-slate-950 shadow'
-                    : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {symbol}
-              </span>
-            );
-          })}
-        </div>
+        {simplified ? (
+          <div className="flex items-center gap-2 text-xs font-bold text-amber-200">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-400 text-sm font-black text-slate-950 shadow">
+              ↓
+            </span>
+            <span>1 easy down-strum per bar</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1.5" aria-label="Strumming pattern">
+            {strumPattern.map((step, i) => {
+              const isActive = i === activeStrumIndex % strumPattern.length;
+              const symbol = step === 'D' ? '↓' : step === 'U' ? '↑' : '·';
+              return (
+                <span
+                  key={i}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg text-sm font-black transition-transform ${
+                    isActive
+                      ? 'scale-105 bg-amber-400 text-slate-950 shadow'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  {symbol}
+                </span>
+              );
+            })}
+          </div>
+        )}
         {onStrumPreview && (
           <button
             type="button"
             onClick={onStrumPreview}
-            className="rounded-lg bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            className="min-h-[44px] min-w-[56px] rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-100 hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
           >
             Hear
           </button>

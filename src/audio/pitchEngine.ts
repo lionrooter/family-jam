@@ -174,7 +174,7 @@ export function detectPitchMPM(
     tau++;
   }
 
-  // Collect key maxima: highest positive peak in each positive lobe.
+  // Collect key maxima: highest positive peak in each complete positive lobe.
   const keyMaxima: Array<{ tau: number; value: number }> = [];
   while (tau < nsdfLen - 1) {
     let bestTau = tau;
@@ -186,7 +186,8 @@ export function detectPitchMPM(
       }
       tau++;
     }
-    if (bestTau >= minTau && bestTau <= maxTau && bestVal > 0) {
+    const lobeClosed = nsdf[tau] <= 0;
+    if (lobeClosed && bestTau >= minTau && bestTau <= maxTau && bestVal > 0) {
       keyMaxima.push({ tau: bestTau, value: bestVal });
     }
     while (tau < nsdfLen - 1 && nsdf[tau] <= 0) {

@@ -31,10 +31,18 @@ export class SynthEngine {
       compressor.attack.value = 0.005;
       compressor.release.value = 0.12;
 
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.06;
+
       const master = ctx.createGain();
       master.gain.value = 0.78;
 
-      compressor.connect(master);
+      compressor.connect(limiter);
+      limiter.connect(master);
       master.connect(ctx.destination);
 
       this.ctx = ctx;
@@ -49,7 +57,7 @@ export class SynthEngine {
     if (!ctx) return false;
 
     try {
-      if (ctx.state === 'suspended') {
+      if (ctx.state !== 'running') {
         await ctx.resume();
       }
       // iOS Safari warm-up silent buffer on first user gesture
@@ -192,11 +200,15 @@ export class SynthEngine {
     envGain.gain.setValueAtTime(0.0001, now);
     envGain.gain.linearRampToValueAtTime(peakGain, now + 0.008);
     envGain.gain.exponentialRampToValueAtTime(peakGain * 0.48, now + 0.24);
-    envGain.gain.exponentialRampToValueAtTime(peakGain * 0.16, now + 1.4);
+    envGain.gain.exponentialRampToValueAtTime(peakGain * 0.12, now + 1.6);
+    envGain.gain.exponentialRampToValueAtTime(0.0001, now + 5.5);
 
     osc1.start(now);
     osc2.start(now);
     osc3.start(now);
+    osc1.stop(now + 5.6);
+    osc2.stop(now + 5.6);
+    osc3.stop(now + 5.6);
     clickOsc.start(now);
     clickOsc.stop(now + 0.04);
 
@@ -206,9 +218,16 @@ export class SynthEngine {
       stopped = true;
       const stopAt = Math.max(ctx.currentTime, now);
       try {
-        envGain.gain.cancelScheduledValues(stopAt);
-        envGain.gain.setValueAtTime(Math.max(0.0001, envGain.gain.value), stopAt);
-        envGain.gain.exponentialRampToValueAtTime(0.0001, stopAt + releaseSec);
+        const gainParam = envGain.gain as AudioParam & {
+          cancelAndHoldAtTime?: (t: number) => AudioParam;
+        };
+        if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+          gainParam.cancelAndHoldAtTime(stopAt);
+        } else {
+          gainParam.cancelScheduledValues(stopAt);
+          gainParam.setValueAtTime(Math.max(0.0001, gainParam.value), stopAt);
+        }
+        gainParam.exponentialRampToValueAtTime(0.0001, stopAt + releaseSec);
         osc1.stop(stopAt + releaseSec + 0.03);
         osc2.stop(stopAt + releaseSec + 0.03);
         osc3.stop(stopAt + releaseSec + 0.03);

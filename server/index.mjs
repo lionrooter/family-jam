@@ -27,7 +27,14 @@ const MIME_TYPES = {
 const MAX_ROOMS = 100;
 const MAX_PEERS_PER_ROOM = 16;
 const MAX_MESSAGE_BYTES = 16 * 1024;
+const MAX_MESSAGES_PER_SECOND = 40;
 const ROOM_CODE_RE = /^[A-Z0-9]{3,12}$/;
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Permissions-Policy': 'microphone=(self), camera=(self), midi=(self)',
+};
 
 /**
  * @typedef {{ clients: Set<WebSocket>, lastState: string | null }} RoomEntry
@@ -41,13 +48,31 @@ function sanitizeRoomCode(raw) {
   return ROOM_CODE_RE.test(cleaned) ? cleaned : null;
 }
 
+function isAllowedOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = req.headers.host;
+  if (!host) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    return parsedOrigin.host === host;
+  } catch {
+    return false;
+  }
+}
+
 function broadcastRoomPeers(roomCode) {
   const entry = rooms.get(roomCode);
   if (!entry) return;
+  let displayCount = 0;
+  for (const client of entry.clients) {
+    if (client.role === 'display') displayCount++;
+  }
   const payload = JSON.stringify({
     type: 'peers',
     room: roomCode,
     count: entry.clients.size,
+    displayCount,
   });
   for (const client of entry.clients) {
     if (client.readyState === WebSocket.OPEN) {
@@ -56,7 +81,7 @@ function broadcastRoomPeers(roomCode) {
   }
 }
 
-function sendFile(res, filePath) {
+function sendFile(req, res, filePath) {
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_TYPES[ext] || 'application/octet-stream';
   const isImmutable = filePath.includes(`${path.sep}assets${path.sep}`);
@@ -64,63 +89,99 @@ function sendFile(res, filePath) {
     ? 'public, max-age=31536000, immutable'
     : 'no-cache';
 
-  res.writeHead(200, {
+  const headers = {
+    ...SECURITY_HEADERS,
     'Content-Type': mime,
     'Cache-Control': cacheControl,
-    'X-Content-Type-Options': 'nosniff',
+  };
+
+  if (req.method === 'HEAD') {
+    res.writeHead(200, headers);
+    res.end();
+    return;
+  }
+
+  const stream = fs.createReadStream(filePath);
+  stream.on('open', () => {
+    res.writeHead(200, headers);
+    stream.pipe(res);
   });
-  fs.createReadStream(filePath).pipe(res);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+    } else {
+      res.destroy();
+    }
+  });
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
 
-  if (url.pathname === '/healthz') {
-    res.writeHead(200, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    });
-    res.end(
-      JSON.stringify({
-        ok: true,
-        service: 'family-jam',
-        rooms: rooms.size,
-        uptimeSec: Math.round(process.uptime()),
-      })
-    );
-    return;
+    if (url.pathname === '/healthz') {
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          service: 'family-jam',
+          rooms: rooms.size,
+          uptimeSec: Math.round(process.uptime()),
+        })
+      );
+      return;
+    }
+
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Method Not Allowed');
+      return;
+    }
+
+    let requestedPath;
+    try {
+      requestedPath = decodeURIComponent(url.pathname);
+    } catch {
+      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+      return;
+    }
+
+    if (requestedPath === '/') requestedPath = '/index.html';
+
+    const resolved = path.resolve(DIST_DIR, `.${requestedPath}`);
+    if (!resolved.startsWith(DIST_DIR + path.sep) && resolved !== DIST_DIR) {
+      res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+      sendFile(req, res, resolved);
+      return;
+    }
+
+    const indexHtml = path.join(DIST_DIR, 'index.html');
+    if (fs.existsSync(indexHtml)) {
+      sendFile(req, res, indexHtml);
+      return;
+    }
+
+    res.writeHead(503, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Frontend build not found. Run `pnpm build` first.');
+  } catch {
+    if (!res.headersSent) {
+      res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Bad Request');
+    } else {
+      res.destroy();
+    }
   }
-
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Method Not Allowed');
-    return;
-  }
-
-  let requestedPath = decodeURIComponent(url.pathname);
-  if (requestedPath === '/') requestedPath = '/index.html';
-
-  const resolved = path.resolve(DIST_DIR, `.${requestedPath}`);
-  if (!resolved.startsWith(DIST_DIR + path.sep) && resolved !== DIST_DIR) {
-    res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Forbidden');
-    return;
-  }
-
-  if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-    sendFile(res, resolved);
-    return;
-  }
-
-  // SPA fallback to index.html
-  const indexHtml = path.join(DIST_DIR, 'index.html');
-  if (fs.existsSync(indexHtml)) {
-    sendFile(res, indexHtml);
-    return;
-  }
-
-  res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Frontend build not found. Run `pnpm build` first.');
 });
 
 const wss = new WebSocketServer({
@@ -129,49 +190,71 @@ const wss = new WebSocketServer({
 });
 
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-  if (url.pathname !== '/ws') {
-    socket.destroy();
-    return;
-  }
+  try {
+    const url = new URL(req.url || '/', 'http://localhost');
+    if (url.pathname !== '/ws') {
+      socket.destroy();
+      return;
+    }
 
-  const roomCode = sanitizeRoomCode(url.searchParams.get('room'));
-  if (!roomCode) {
+    if (!isAllowedOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const roomCode = sanitizeRoomCode(url.searchParams.get('room'));
+    if (!roomCode) {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const rawRole = url.searchParams.get('role');
+    const role = rawRole === 'controller' ? 'controller' : 'display';
+
+    const existing = rooms.get(roomCode);
+    if (!existing && rooms.size >= MAX_ROOMS) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (existing && existing.clients.size >= MAX_PEERS_PER_ROOM) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    // Only allocate the room inside `connection` after handshake succeeds.
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req, roomCode, role);
+    });
+  } catch {
     socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
     socket.destroy();
-    return;
   }
+});
 
+wss.on('connection', (ws, _req, roomCode, role) => {
   let entry = rooms.get(roomCode);
   if (!entry) {
     if (rooms.size >= MAX_ROOMS) {
-      socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n');
-      socket.destroy();
+      ws.close(1013, 'Server busy');
       return;
     }
     entry = { clients: new Set(), lastState: null };
     rooms.set(roomCode, entry);
   }
-
   if (entry.clients.size >= MAX_PEERS_PER_ROOM) {
-    socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
-    socket.destroy();
-    return;
-  }
-
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req, roomCode);
-  });
-});
-
-wss.on('connection', (ws, _req, roomCode) => {
-  const entry = rooms.get(roomCode);
-  if (!entry) {
-    ws.close(1011, 'Room unavailable');
+    ws.close(1013, 'Room full');
     return;
   }
 
   ws.isAlive = true;
+  ws.role = role;
+  ws.rateWindowStart = Date.now();
+  ws.rateCount = 0;
+
   ws.on('pong', () => {
     ws.isAlive = true;
   });
@@ -184,6 +267,16 @@ wss.on('connection', (ws, _req, roomCode) => {
   }
 
   ws.on('message', (data) => {
+    const now = Date.now();
+    if (now - ws.rateWindowStart >= 1000) {
+      ws.rateWindowStart = now;
+      ws.rateCount = 0;
+    }
+    ws.rateCount++;
+    if (ws.rateCount > MAX_MESSAGES_PER_SECOND) {
+      return;
+    }
+
     const raw = typeof data === 'string' ? data : data.toString('utf8');
     if (raw.length > MAX_MESSAGE_BYTES) return;
 
@@ -201,12 +294,21 @@ wss.on('connection', (ws, _req, roomCode) => {
 
     if (parsed.type === 'ping') {
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'pong', ts: Date.now() }));
+        ws.send(JSON.stringify({ type: 'pong', ts: now }));
       }
       return;
     }
 
-    const sanitized = JSON.stringify({ ...parsed, room: roomCode });
+    if (!parsed.payload || typeof parsed.payload !== 'object') return;
+
+    const msgId = typeof parsed.msgId === 'string' ? parsed.msgId.slice(0, 40) : undefined;
+    const sanitized = JSON.stringify({
+      type: parsed.type,
+      room: roomCode,
+      msgId,
+      payload: parsed.payload,
+    });
+
     if (parsed.type === 'state') {
       entry.lastState = sanitized;
     }

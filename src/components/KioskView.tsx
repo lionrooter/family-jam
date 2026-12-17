@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Monitor, Pause, Play, Radio, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowLeft, Monitor, Pause, Play, Radio, RotateCcw, Sparkles } from 'lucide-react';
 import type { NoteEvent, Song, UserSettings } from '../types/music';
 import type { CooperativeScoreState } from '../engine/scoring';
 import type { SyncTransport } from '../sync/roomSync';
@@ -21,6 +21,7 @@ interface KioskViewProps {
   onTogglePlay: () => void;
   onRestart: () => void;
   onToggleAutoStart: () => void;
+  onExitKiosk: () => void;
   onNoteDown: (midi: number, source: 'touch') => void;
   onNoteUp: (midi: number, source: 'touch') => void;
 }
@@ -40,10 +41,17 @@ export const KioskView: React.FC<KioskViewProps> = ({
   onTogglePlay,
   onRestart,
   onToggleAutoStart,
+  onExitKiosk,
   onNoteDown,
   onNoteUp,
 }) => {
   const { activeChord, nextChord } = useMemo(() => {
+    if (song.chords.length === 0) {
+      return {
+        activeChord: { symbol: 'C' },
+        nextChord: null,
+      };
+    }
     let idx = 0;
     for (let i = 0; i < song.chords.length; i++) {
       if (currentBeat >= song.chords[i].startBeat) idx = i;
@@ -75,11 +83,11 @@ export const KioskView: React.FC<KioskViewProps> = ({
       {/* Arm's-Length High-Contrast Header */}
       <section className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-slate-700 bg-slate-900/95 px-6 py-4 shadow-2xl">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2.5 text-xs font-bold uppercase tracking-widest text-amber-300">
+          <div className="flex flex-wrap items-center gap-2.5 text-sm font-bold uppercase tracking-wider text-amber-300">
             <Monitor className="h-4 w-4" />
-            <span>Piano-Station Kiosk Display</span>
+            <span>Piano-Station Kiosk</span>
             <span className="text-slate-500">·</span>
-            <span className="text-slate-300">{effectiveBpm} BPM</span>
+            <span className="text-slate-200">{effectiveBpm} BPM</span>
             <span className="text-slate-500">·</span>
             <span className="text-emerald-300">Harmony {score.harmonyPercent}%</span>
           </div>
@@ -88,10 +96,10 @@ export const KioskView: React.FC<KioskViewProps> = ({
           </h1>
         </div>
 
-        {/* Giant Current + Next Chord Callout for Guitar/Uke players standing nearby */}
+        {/* Giant Current + Next Chord Callout */}
         <div className="flex items-center gap-4">
           <div className="rounded-2xl border border-emerald-400/50 bg-emerald-400/15 px-5 py-2 text-center">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-200">
+            <div className="text-xs font-bold uppercase tracking-wider text-emerald-200">
               Chord Now
             </div>
             <div className="text-4xl font-black text-white" data-testid="kiosk-current-chord">
@@ -100,7 +108,7 @@ export const KioskView: React.FC<KioskViewProps> = ({
           </div>
           {nextChord && (
             <div className="rounded-2xl border border-slate-700 bg-slate-950/90 px-4 py-2 text-center">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-400">
                 Next
               </div>
               <div className="text-2xl font-extrabold text-amber-300">{nextChord.symbol}</div>
@@ -108,15 +116,15 @@ export const KioskView: React.FC<KioskViewProps> = ({
           )}
         </div>
 
-        {/* Kiosk Actions & Remote Pairing */}
+        {/* Arm's-Length Kiosk Actions & Remote Pairing */}
         <div className="flex flex-wrap items-center gap-2.5">
           <div
-            className="flex items-center gap-2 rounded-2xl border border-sky-400/40 bg-sky-500/10 px-3.5 py-2 text-xs font-bold text-sky-200"
+            className="flex min-h-[48px] items-center gap-2 rounded-2xl border border-sky-400/50 bg-sky-500/15 px-4 py-2 text-sm font-extrabold text-sky-100"
             data-testid="kiosk-room-badge"
           >
             <Radio className="h-4 w-4 text-sky-300" />
             <span>Room {roomCode}</span>
-            <span className="rounded bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300">
+            <span className="rounded-md bg-slate-950 px-2 py-0.5 text-xs text-slate-200">
               {syncTransport === 'websocket' ? `${peerCount} paired` : syncTransport}
             </span>
           </div>
@@ -126,26 +134,26 @@ export const KioskView: React.FC<KioskViewProps> = ({
             onClick={onToggleAutoStart}
             data-testid="kiosk-autostart-toggle"
             aria-pressed={settings.kioskAutoStart}
-            className={`min-h-[46px] rounded-xl border px-3.5 py-2 text-xs font-extrabold ${
+            className={`min-h-[48px] rounded-xl border px-4 py-2 text-sm font-extrabold ${
               settings.kioskAutoStart
                 ? 'border-amber-400 bg-amber-400/15 text-amber-200'
                 : 'border-slate-700 bg-slate-800 text-slate-400'
             }`}
           >
-            Auto-Start on Note: {settings.kioskAutoStart ? 'ARMED' : 'OFF'}
+            Auto-Start: {settings.kioskAutoStart ? 'ARMED' : 'OFF'}
           </button>
 
           <button
             type="button"
             onClick={onTogglePlay}
             data-testid="kiosk-play-btn"
-            className={`inline-flex min-h-[46px] items-center gap-2 rounded-xl px-5 py-2 text-sm font-black ${
+            className={`inline-flex min-h-[48px] items-center gap-2 rounded-xl px-5 py-2 text-base font-black ${
               isPlaying
                 ? 'bg-amber-400 text-slate-950'
                 : 'bg-emerald-400 text-slate-950'
             }`}
           >
-            {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+            {isPlaying ? <Pause className="h-5 w-5" /> : <Play className="h-5 w-5" />}
             {isPlaying ? 'Pause' : 'Start'}
           </button>
 
@@ -153,17 +161,27 @@ export const KioskView: React.FC<KioskViewProps> = ({
             type="button"
             onClick={onRestart}
             aria-label="Restart song"
-            className="inline-flex min-h-[46px] min-w-[46px] items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+            className="inline-flex min-h-[48px] min-w-[48px] items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
           >
-            <RotateCcw className="h-4 w-4" />
+            <RotateCcw className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onExitKiosk}
+            data-testid="exit-kiosk-btn"
+            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 py-2 text-sm font-bold text-slate-200 hover:bg-slate-700"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Exit
           </button>
         </div>
       </section>
 
       {/* Arm's-Length Lyrics Banner */}
-      <section className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-950/90 px-6 py-3.5 text-center">
+      <section className="flex items-center justify-center rounded-2xl border border-slate-800 bg-slate-950/90 px-6 py-4 text-center">
         {!isPlaying && settings.kioskAutoStart ? (
-          <div className="flex items-center gap-2 text-xl font-extrabold text-amber-300 lg:text-2xl">
+          <div className="flex items-center gap-2.5 text-xl font-extrabold text-amber-300 lg:text-2xl">
             <Sparkles className="h-6 w-6" />
             <span>Play any note on your MIDI or touch piano to start!</span>
           </div>
@@ -184,6 +202,7 @@ export const KioskView: React.FC<KioskViewProps> = ({
           matchedNoteIds={matchedNoteIds}
           showNoteLabels
           showFingerNumbers
+          kioskMode
           timeSignatureTop={song.timeSignature[0]}
           heightClass="h-64 sm:h-72 lg:h-80"
         />
@@ -194,6 +213,7 @@ export const KioskView: React.FC<KioskViewProps> = ({
           cues={activeCues}
           showNoteLabels
           showFingerNumbers
+          largeLabels
           onNoteDown={onNoteDown}
           onNoteUp={onNoteUp}
         />

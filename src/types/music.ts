@@ -155,6 +155,6 @@ export type RemoteCommand =
   | { action: 'pause' }
   | { action: 'restart' }
   | { action: 'setTempo'; tempoMultiplier: number }
-  | { action: 'toggleBacking' }
-  | { action: 'toggleMetronome' }
+  | { action: 'setBacking'; enabled: boolean }
+  | { action: 'setMetronome'; enabled: boolean }
   | { action: 'setLoopSection'; sectionId: string | null };

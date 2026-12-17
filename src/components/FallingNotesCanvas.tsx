@@ -13,8 +13,36 @@ interface FallingNotesCanvasProps {
   activeSection?: SongSection | null;
   showNoteLabels?: boolean;
   showFingerNumbers?: boolean;
+  kioskMode?: boolean;
   heightClass?: string;
   timeSignatureTop?: number;
+  headerRight?: React.ReactNode;
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, radius);
+  } else {
+    ctx.moveTo(x + radius, y);
+    ctx.lineTo(x + w - radius, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+    ctx.lineTo(x + w, y + h - radius);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+    ctx.lineTo(x + radius, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+    ctx.lineTo(x, y + radius);
+    ctx.quadraticCurveTo(x, y, x + radius, y);
+    ctx.closePath();
+  }
 }
 
 export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
@@ -27,8 +55,10 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
   activeSection = null,
   showNoteLabels = true,
   showFingerNumbers = true,
+  kioskMode = false,
   heightClass = 'h-56 sm:h-64 lg:h-72',
   timeSignatureTop = 4,
+  headerRight,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const keyMap = useMemo(() => {
@@ -49,7 +79,7 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
     const width = Math.max(300, Math.round(rect.width));
-    const height = Math.max(140, Math.round(rect.height));
+    const height = Math.max(120, Math.round(rect.height));
 
     if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
       canvas.width = Math.round(width * dpr);
@@ -59,17 +89,16 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
     ctx.save();
     ctx.scale(dpr, dpr);
 
-    // Rich studio stage backdrop
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
     bgGrad.addColorStop(0, '#070c18');
     bgGrad.addColorStop(1, '#111c33');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
 
-    const hitLineY = height - 18;
+    const hitLineY = height - 14;
     const pxPerBeat = (hitLineY - 10) / lookaheadBeats;
 
-    // Subtle vertical lane guides for C keys (octave landmarks)
+    // Subtle vertical lane guides for octave landmarks
     for (const [midi, geom] of keyMap.entries()) {
       const x = (geom.leftPct / 100) * width;
       const w = (geom.widthPct / 100) * width;
@@ -114,6 +143,18 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
       }
     }
 
+    // Luminous Hit Line (drawn behind passing note labels so labels remain crisp)
+    const lineGrad = ctx.createLinearGradient(0, hitLineY, width, hitLineY);
+    lineGrad.addColorStop(0, '#38bdf8');
+    lineGrad.addColorStop(0.5, '#fbbf24');
+    lineGrad.addColorStop(1, '#34d399');
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(0, hitLineY);
+    ctx.lineTo(width, hitLineY);
+    ctx.stroke();
+
     // Falling note pills
     for (const note of notes) {
       const geom = keyMap.get(note.midi);
@@ -124,12 +165,12 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
 
       const bottomY = hitLineY - beatsUntilStart * pxPerBeat;
       const topY = hitLineY - beatsUntilEnd * pxPerBeat;
-      const barHeight = Math.max(18, bottomY - topY);
+      const barHeight = Math.max(kioskMode ? 24 : 20, bottomY - topY);
       const drawY = bottomY - barHeight;
 
       const pad = geom.isBlack ? 1 : 2.5;
       const x = (geom.leftPct / 100) * width + pad;
-      const w = Math.max(10, (geom.widthPct / 100) * width - pad * 2);
+      const w = Math.max(12, (geom.widthPct / 100) * width - pad * 2);
 
       const isMatched = matchedNoteIds.has(note.id);
       const isNearHit = Math.abs(beatsUntilStart) <= 0.35;
@@ -151,9 +192,7 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
         ctx.shadowBlur = 12;
       }
 
-      const radius = Math.min(8, w / 2, barHeight / 2);
-      ctx.beginPath();
-      ctx.roundRect(x, drawY, w, barHeight, radius);
+      drawRoundedRect(ctx, x, drawY, w, barHeight, 8);
       ctx.fillStyle = grad;
       ctx.fill();
 
@@ -162,35 +201,30 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
       ctx.stroke();
       ctx.restore();
 
-      // Label inside falling bar
+      // Label anchored cleanly inside bar and kept clear of hit-line stroke
       if (barHeight >= 20 && w >= 18) {
         ctx.fillStyle = '#090f1d';
-        ctx.font = '700 11px ui-sans-serif, system-ui, sans-serif';
+        ctx.font = kioskMode
+          ? '800 14px ui-sans-serif, system-ui, sans-serif'
+          : '800 11px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         const noteText = showNoteLabels ? midiToNoteName(note.midi).replace(/\d$/, '') : '';
         const fingerText = showFingerNumbers ? `${note.finger}` : '';
         const label =
-          noteText && fingerText && w >= 28
+          noteText && fingerText && w >= (kioskMode ? 36 : 28)
             ? `${noteText}·${fingerText}`
             : fingerText || noteText;
         if (label) {
-          ctx.fillText(label, x + w / 2, drawY + barHeight - Math.min(12, barHeight / 2));
+          const idealY = drawY + barHeight - Math.min(13, barHeight / 2);
+          const safeY =
+            Math.abs(idealY - hitLineY) < 9 && drawY + 10 < hitLineY - 10
+              ? hitLineY - 12
+              : idealY;
+          ctx.fillText(label, x + w / 2, safeY);
         }
       }
     }
-
-    // Luminous Hit Line
-    const lineGrad = ctx.createLinearGradient(0, hitLineY, width, hitLineY);
-    lineGrad.addColorStop(0, '#38bdf8');
-    lineGrad.addColorStop(0.5, '#fbbf24');
-    lineGrad.addColorStop(1, '#34d399');
-    ctx.strokeStyle = lineGrad;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(0, hitLineY);
-    ctx.lineTo(width, hitLineY);
-    ctx.stroke();
 
     ctx.restore();
   }, [
@@ -202,24 +236,31 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
     activeSection,
     showNoteLabels,
     showFingerNumbers,
+    kioskMode,
     timeSignatureTop,
   ]);
 
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-t-2xl border border-b-0 border-slate-700/80 bg-slate-950 ${heightClass}`}
+      className="overflow-hidden rounded-t-2xl border border-b-0 border-slate-700/80 bg-slate-950"
       data-testid="falling-notes-stage"
     >
-      <canvas ref={canvasRef} className="h-full w-full block" />
-      <div className="pointer-events-none absolute top-2.5 left-3 flex items-center gap-2 text-[11px] font-semibold">
-        <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/85 px-2.5 py-0.5 text-amber-300 ring-1 ring-amber-400/30">
-          <span className="h-2 w-2 rounded-full bg-amber-400" />
-          Right Hand
-        </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/85 px-2.5 py-0.5 text-sky-300 ring-1 ring-sky-400/30">
-          <span className="h-2 w-2 rounded-full bg-sky-400" />
-          Left Hand
-        </span>
+      {/* Legend placed cleanly outside playable note lanes */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-slate-900/90 px-3 py-1.5 text-[11px] font-bold">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-950 px-2.5 py-0.5 text-amber-300 ring-1 ring-amber-400/35">
+            <span className="h-2 w-2 rounded-full bg-amber-400" />
+            Right Hand
+          </span>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-950 px-2.5 py-0.5 text-sky-300 ring-1 ring-sky-400/35">
+            <span className="h-2 w-2 rounded-full bg-sky-400" />
+            Left Hand
+          </span>
+        </div>
+        {headerRight}
+      </div>
+      <div className={`relative w-full ${heightClass}`}>
+        <canvas ref={canvasRef} className="block h-full w-full" />
       </div>
     </div>
   );

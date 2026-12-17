@@ -39,6 +39,21 @@ export function filterNotesByDifficulty(notes: NoteEvent[], difficulty: Difficul
   return notes.filter((note) => DIFFICULTY_RANK[note.minDifficulty ?? 'easy'] <= rank);
 }
 
+export function getGoodWindowMs(difficulty: Difficulty): number {
+  const scale = difficulty === 'easy' ? 1.25 : difficulty === 'standard' ? 1.05 : 0.9;
+  return 320 * scale;
+}
+
+export function getMissThresholdBeats(
+  bpm: number,
+  tempoMultiplier: number,
+  difficulty: Difficulty
+): number {
+  const effectiveBpm = Math.max(30, bpm * tempoMultiplier);
+  const msPerBeat = 60_000 / effectiveBpm;
+  return getGoodWindowMs(difficulty) / msPerBeat + 0.08;
+}
+
 /**
  * Evaluates a played MIDI note against upcoming/active chart notes.
  * Cooperative no-fail design: never penalizes extra exploration notes or eliminates players.
@@ -50,7 +65,8 @@ export function evaluateNoteHit(
   tempoMultiplier: number,
   notes: NoteEvent[],
   matchedIds: Set<string>,
-  difficulty: Difficulty
+  difficulty: Difficulty,
+  passedIds?: Set<string>
 ): { note: NoteEvent; rating: HitRating; deltaMs: number } | null {
   const effectiveBpm = Math.max(30, bpm * tempoMultiplier);
   const msPerBeat = 60_000 / effectiveBpm;
@@ -59,12 +75,12 @@ export function evaluateNoteHit(
   const scale = difficulty === 'easy' ? 1.25 : difficulty === 'standard' ? 1.05 : 0.9;
   const perfectWindow = 95 * scale;
   const greatWindow = 185 * scale;
-  const goodWindow = 320 * scale;
+  const goodWindow = getGoodWindowMs(difficulty);
 
   let bestMatch: { note: NoteEvent; absDeltaMs: number; deltaMs: number } | null = null;
 
   for (const note of notes) {
-    if (matchedIds.has(note.id)) continue;
+    if (matchedIds.has(note.id) || passedIds?.has(note.id)) continue;
     if (note.midi !== playedMidi) continue;
 
     const deltaMs = (currentBeat - note.startBeat) * msPerBeat;

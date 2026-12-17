@@ -13,7 +13,20 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     ensureScreenshotDir();
   });
 
-  test('iPad Landscape (1180x820): Family Jam, Songbook dense/empty states, Learn Wait-for-Note, Practice, and Tuner', async ({
+  test('Server resilience: returns 400 on malformed URL without crashing and healthy /healthz', async ({
+    request,
+  }) => {
+    const badRes = await request.get('/%E0%A4%A');
+    expect(badRes.status()).toBe(400);
+
+    const health = await request.get('/healthz');
+    expect(health.status()).toBe(200);
+    const body = await health.json();
+    expect(body.ok).toBe(true);
+    expect(body.rooms).toBe(0);
+  });
+
+  test('iPad Landscape (1180x820): Family Jam, Songbook dense/empty & Escape, Learn Wait-for-Note, Practice, and Tuner', async ({
     browser,
   }) => {
     const context = await browser.newContext({
@@ -28,14 +41,13 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     });
     page.on('pageerror', (err) => consoleErrors.push(err.message));
 
-    await page.goto('/?room=IPAD1');
+    await page.goto('/?room=IPAD1&e2e=1');
     await expect(page.getByTestId('family-jam-view')).toBeVisible();
     await expect(page.getByTestId('piano-keyboard')).toBeVisible();
     await expect(page.getByTestId('chord-card-guitar')).toBeVisible();
     await expect(page.getByTestId('chord-card-ukulele')).toBeVisible();
     await expect(page.getByTestId('lyrics-banner')).toBeVisible();
 
-    // Check no horizontal overflow on iPad landscape
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 1
     );
@@ -62,9 +74,14 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await expect(page.getByTestId('band-config-panel')).toBeVisible();
     await page.getByTestId('configure-players-btn').click();
 
-    // Dense Songbook state + Empty Search state
+    // Dense Songbook state, Escape dismissal, and Empty Search state
     await page.getByTestId('open-songbook-btn').click();
     await expect(page.getByTestId('songbook-drawer')).toBeVisible();
+    await expect(page.getByTestId('songbook-drawer')).toContainText('Selected');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('songbook-drawer')).toBeHidden();
+
+    await page.getByTestId('open-songbook-btn').click();
     await expect(page.getByTestId('songbook-item-sunny-porch-jam')).toBeVisible();
     await expect(page.getByTestId('songbook-item-ode-to-joy')).toBeVisible();
     await page.screenshot({
@@ -106,7 +123,7 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
       fullPage: false,
     });
 
-    // Tuner Mode: Guitar/Ukulele/Chromatic presets, synthetic pitch lock, mic-denied recovery card
+    // Tuner Mode: Guitar/Ukulele/Chromatic presets, synthetic pitch lock, mic-denied recovery card with Retry
     await page.getByTestId('nav-mode-tuner').click();
     await expect(page.getByTestId('tuner-view')).toBeVisible();
     await expect(page.getByTestId('tuner-string-E2')).toBeVisible();
@@ -136,12 +153,10 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
       fullPage: false,
     });
 
-    // Switch to Ukulele preset and verify G4-C4-E4-A4
     await page.getByTestId('tuner-preset-ukulele').click();
     await expect(page.getByTestId('tuner-string-G4')).toBeVisible();
     await expect(page.getByTestId('tuner-string-A4')).toBeVisible();
 
-    // Verify clear mic-denied recovery card
     await page.evaluate(() => {
       const w = window as unknown as {
         __familyJamTest?: { setMicError: (s: string, m: string) => void };
@@ -152,13 +167,13 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
       );
     });
     await expect(page.getByTestId('tuner-mic-error')).toBeVisible();
-    await expect(page.getByTestId('tuner-mic-error')).toContainText('Website Settings');
+    await expect(page.getByTestId('tuner-mic-retry')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
     await context.close();
   });
 
-  test('Desktop Piano Monitor (1440x900) + Phone Remote Controller (390x844): Live WebSocket Room Sync & Kiosk Auto-Start', async ({
+  test('Desktop Piano Monitor (1440x900) + Phone Remote Controller (390x844): Unpaired -> Paired WebSocket Sync & Kiosk Auto-Start', async ({
     browser,
   }) => {
     const roomCode = 'SYNC9';
@@ -181,8 +196,18 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
       p.on('pageerror', (err) => errors.push(err.message));
     }
 
-    // 1. Desktop Family Jam full 1440x900 screenshot
-    await desktopPage.goto(`/?room=${roomCode}`);
+    // 1. Open phone controller FIRST -> must show Waiting for Display (never falsely Synced!)
+    await phonePage.goto(`/controller?room=${roomCode}&e2e=1`);
+    await expect(phonePage.getByTestId('controller-view')).toBeVisible();
+    await expect(phonePage.getByTestId('mobile-mode-menu-btn')).toBeVisible();
+    await expect(phonePage.getByTestId('controller-sync-status')).toContainText('Waiting for Display');
+    const phoneOverflow = await phonePage.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth + 1
+    );
+    expect(phoneOverflow).toBe(false);
+
+    // 2. Desktop Family Jam full 1440x900 screenshot & live pairing
+    await desktopPage.goto(`/?room=${roomCode}&e2e=1`);
     await expect(desktopPage.getByTestId('family-jam-view')).toBeVisible();
     const desktopOverflow = await desktopPage.evaluate(
       () => document.documentElement.scrollWidth > window.innerWidth + 1
@@ -193,17 +218,10 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
       fullPage: false,
     });
 
-    // 2. Switch desktop to Kiosk mode
+    // 3. Switch desktop to Kiosk mode (reclaims full header height)
     await desktopPage.getByTestId('nav-mode-kiosk').click();
     await expect(desktopPage.getByTestId('kiosk-view')).toBeVisible();
-
-    // 3. Open Phone Remote Controller in same room
-    await phonePage.goto(`/controller?room=${roomCode}`);
-    await expect(phonePage.getByTestId('controller-view')).toBeVisible();
-    const phoneOverflow = await phonePage.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth + 1
-    );
-    expect(phoneOverflow).toBe(false);
+    await expect(desktopPage.getByTestId('exit-kiosk-btn')).toBeVisible();
 
     // Wait for WebSocket room peer handshake
     await expect(phonePage.getByTestId('controller-sync-status')).toContainText('Synced (2)');
@@ -216,7 +234,6 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await phonePage.getByTestId('controller-tempo-down').click();
     await expect(phonePage.getByTestId('controller-tempo-value')).toContainText('90%');
 
-    // Capture Kiosk (1440x900) and Phone Controller (390x844) screenshots
     await desktopPage.screenshot({
       path: path.join(SCREENSHOT_DIR, '07-desktop-1440x900-kiosk.png'),
       fullPage: false,
@@ -234,7 +251,7 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     });
     await expect(desktopPage.getByTestId('kiosk-play-btn')).toContainText('Pause');
 
-    // Controller can also pause the Kiosk remotely
+    // Controller can pause the Kiosk remotely
     await phonePage.getByTestId('controller-play-pause').click();
     await expect(desktopPage.getByTestId('kiosk-play-btn')).toContainText('Start');
 

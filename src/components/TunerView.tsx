@@ -59,6 +59,7 @@ export const TunerView: React.FC<TunerViewProps> = ({
   const needleAngle = (clampedCents / 50) * 62;
 
   const isListening = micState.status === 'listening';
+  const isStarting = micState.status === 'starting';
   const hasMicError =
     micState.status === 'not-secure-context' ||
     micState.status === 'permission-denied' ||
@@ -80,16 +81,17 @@ export const TunerView: React.FC<TunerViewProps> = ({
 
           <button
             type="button"
+            disabled={isStarting}
             onClick={isListening ? onStopMic : onStartMic}
             data-testid="tuner-mic-toggle"
-            className={`inline-flex min-h-[46px] items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-black shadow-lg transition ${
+            className={`inline-flex min-h-[46px] items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-black shadow-lg transition disabled:opacity-60 ${
               isListening
                 ? 'bg-rose-500 text-white hover:bg-rose-400'
                 : 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
             }`}
           >
             {isListening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-            {isListening ? 'Stop Microphone' : 'Enable Microphone'}
+            {isStarting ? 'Starting…' : isListening ? 'Stop Microphone' : 'Enable Microphone'}
           </button>
         </div>
 
@@ -123,15 +125,25 @@ export const TunerView: React.FC<TunerViewProps> = ({
         {/* Mic Error / HTTPS Recovery Card */}
         {hasMicError && (
           <div
-            className="mt-4 flex items-start gap-3 rounded-xl border border-amber-400/50 bg-amber-500/10 p-3.5 text-amber-100"
+            className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/50 bg-amber-500/10 p-3.5 text-amber-100"
             role="alert"
             data-testid="tuner-mic-error"
           >
-            <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
-            <div className="text-sm">
-              <div className="font-extrabold">Microphone Unavailable</div>
-              <p className="mt-0.5 text-xs leading-relaxed text-amber-100/90">{micState.message}</p>
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
+              <div className="text-sm">
+                <div className="font-extrabold">Microphone Unavailable</div>
+                <p className="mt-0.5 text-xs leading-relaxed text-amber-100/90">{micState.message}</p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={onStartMic}
+              data-testid="tuner-mic-retry"
+              className="min-h-[44px] shrink-0 rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-300"
+            >
+              Retry Microphone
+            </button>
           </div>
         )}
       </section>
