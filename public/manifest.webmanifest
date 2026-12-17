@@ -1,0 +1,18 @@
+{
+  "name": "Family Jam — Cooperative Music Studio",
+  "short_name": "Family Jam",
+  "description": "Play piano, guitar, ukulele, and sing together with real-time pitch detection, Web MIDI, guided lessons, and chromatic tuner.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
