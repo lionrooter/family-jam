@@ -86,8 +86,11 @@ export class MicrophonePitchInput {
       try {
         await this.ctx.resume();
       } catch {
+        this.cleanupResources();
         this.status = 'error';
+        this.engine = 'none';
         this.message = 'Microphone audio was interrupted. Tap Retry to resume.';
+        this.onPitch(null);
         this.emitState();
       }
     }

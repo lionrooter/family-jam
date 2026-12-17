@@ -52,10 +52,16 @@ function isAllowedOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
   const host = req.headers.host;
-  if (!host) return false;
+  const forwardedHostRaw = req.headers['x-forwarded-host'];
+  const forwardedHost =
+    typeof forwardedHostRaw === 'string'
+      ? forwardedHostRaw.split(',')[0].trim()
+      : undefined;
+  const allowedHosts = new Set([host, forwardedHost].filter(Boolean));
+  if (allowedHosts.size === 0) return false;
   try {
     const parsedOrigin = new URL(origin);
-    return parsedOrigin.host === host;
+    return allowedHosts.has(parsedOrigin.host);
   } catch {
     return false;
   }
