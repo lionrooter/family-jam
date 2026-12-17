@@ -169,6 +169,107 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await expect(page.getByTestId('tuner-mic-error')).toBeVisible();
     await expect(page.getByTestId('tuner-mic-retry')).toBeVisible();
 
+    // Piano Health Check inside Tuner: measure flat keys and confirm needs-tuning verdict
+    await page.getByTestId('tuner-preset-piano-check').click();
+    await expect(page.getByTestId('piano-tuning-check')).toBeVisible();
+    await expect(page.getByTestId('piano-check-active-key')).toContainText('A2');
+
+    await page.evaluate(async () => {
+      const w = window as unknown as {
+        __familyJamTest?: { injectPitch: (r: unknown) => void };
+      };
+      const targets = [
+        { midi: 45, freq: 110 * Math.pow(2, -22 / 1200) }, // A2 -22 cents
+        { midi: 48, freq: 130.81 * Math.pow(2, -20 / 1200) }, // C3 -20 cents
+        { midi: 53, freq: 174.61 * Math.pow(2, -19 / 1200) }, // F3 -19 cents
+        { midi: 57, freq: 220 * Math.pow(2, -18 / 1200) }, // A3 -18 cents
+      ];
+      for (const t of targets) {
+        for (let i = 0; i < 16; i++) {
+          w.__familyJamTest?.injectPitch({
+            frequency: t.freq,
+            midi: t.midi - 0.2,
+            nearestMidi: t.midi,
+            noteName: 'Key',
+            cents: -20,
+            clarity: 0.97,
+            rms: 0.4 * Math.exp(-i * 0.05),
+            timestamp: Date.now() + i * 25 + t.midi * 1000,
+          });
+          await new Promise((r) => setTimeout(r, 12));
+        }
+      }
+    });
+    await expect(page.getByTestId('piano-health-headline')).toContainText('Preliminary (4/9 keys)');
+    await expect(page.getByTestId('piano-health-headline')).toContainText('Schedule a piano tuner');
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '09-ipad-1180x820-piano-health-check.png'),
+      fullPage: false,
+    });
+
+    // Lessons Studio: Student Turn markers, JSON Practice Plan Import, and 1-Tap Launch to Practice Mode
+    await page.getByTestId('nav-mode-lessons').click();
+    await expect(page.getByTestId('lessons-view')).toBeVisible();
+    await page.getByTestId('lesson-marker-input').fill('Bars 1-4 smooth fingering');
+    await page.getByTestId('lesson-stamp-marker-btn').click();
+    await expect(page.getByTestId('lesson-markers-list')).toContainText('Bars 1-4 smooth fingering');
+
+    await page.getByTestId('toggle-import-plan-btn').click();
+    const samplePlan = JSON.stringify({
+      version: 1,
+      sessionDate: '2026-12-17',
+      summary: 'Focused on phrasing and steady pulse.',
+      students: [
+        { id: 'student-1', label: 'Student 1' },
+        { id: 'student-2', label: 'Student 2' },
+      ],
+      assignments: [
+        {
+          id: 'plan-1',
+          studentId: 'student-1',
+          pieceTitle: 'Minuet in C (Classical Study)',
+          sectionLabel: 'Theme A (Bars 1–4)',
+          coachingNotes: ['Keep left-hand bass gentle and steady', 'Count 1-2-3 out loud'],
+          targetTempoPct: 80,
+          songId: 'minuet-in-c',
+          checklist: ['Play right hand alone 3x', 'Play both hands at 80%'],
+        },
+        {
+          id: 'plan-2',
+          studentId: 'student-2',
+          pieceTitle: 'Twinkle, Twinkle, Little Star',
+          sectionLabel: 'Star Theme A',
+          coachingNotes: ['Use curved finger 5 on G4'],
+          targetTempoPct: 75,
+          songId: 'twinkle-little-star',
+          checklist: ['Practice C-C-G-G-A-A-G slowly'],
+        },
+      ],
+    });
+    await page.getByTestId('plan-import-textarea').fill(samplePlan);
+    await page.getByTestId('plan-import-submit-btn').click();
+    await expect(page.getByTestId('plan-import-success')).toBeVisible();
+    await expect(page.getByTestId('assignment-card-plan-1')).toBeVisible();
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '10-ipad-1180x820-lessons-studio.png'),
+      fullPage: false,
+    });
+
+    // Switch to Student 2 tab and verify their assignment
+    await page.getByTestId('plan-tab-student-2').click();
+    await expect(page.getByTestId('assignment-card-plan-2')).toBeVisible();
+
+    // Launch Practice Mode straight from Student 2's assignment
+    await page.getByTestId('practice-assignment-plan-2').click();
+    await expect(page.getByTestId('practice-view')).toBeVisible();
+    await expect(page.getByTestId('practice-lesson-banner')).toContainText('Use curved finger 5 on G4');
+    await expect(page.getByTestId('practice-tempo-readout')).toContainText('75%');
+
+    // Navigate back to Lessons and confirm stamped markers were preserved across mode switches
+    await page.getByTestId('nav-mode-lessons').click();
+    await expect(page.getByTestId('lesson-markers-list')).toContainText('Bars 1-4 smooth fingering');
+
     expect(consoleErrors).toEqual([]);
     await context.close();
   });

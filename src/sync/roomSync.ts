@@ -17,7 +17,15 @@ export interface RoomSyncCallbacks {
   onStatus: (status: RoomSyncStatus) => void;
 }
 
-const VALID_MODES = new Set<AppMode>(['jam', 'learn', 'practice', 'tuner', 'kiosk', 'controller']);
+const VALID_MODES = new Set<AppMode>([
+  'jam',
+  'learn',
+  'practice',
+  'tuner',
+  'lessons',
+  'kiosk',
+  'controller',
+]);
 const VALID_SONG_IDS = new Set(SONGS.map((s) => s.id));
 const ROOM_CODE_RE = /^[A-Z0-9]{3,12}$/;
 
