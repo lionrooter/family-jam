@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { NoteEvent, Song, SongProgress, SongSection, UserSettings } from '../types/music';
 import type { CooperativeScoreState } from '../engine/scoring';
+import type { PracticeAssignment } from '../engine/practicePlan';
 import { FallingNotesCanvas } from './FallingNotesCanvas';
 import { PianoKeyboard, type KeyCue } from './PianoKeyboard';
 
@@ -28,6 +29,8 @@ interface PracticeViewProps {
   matchedNoteIds: Set<string>;
   settings: UserSettings;
   progress: Record<string, SongProgress>;
+  activeAssignment?: PracticeAssignment | null;
+  onClearAssignment?: () => void;
   onTogglePlay: () => void;
   onRestart: () => void;
   onSetLoopSection: (sectionId: string | null) => void;
@@ -50,6 +53,8 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
   matchedNoteIds,
   settings,
   progress,
+  activeAssignment = null,
+  onClearAssignment,
   onTogglePlay,
   onRestart,
   onSetLoopSection,
@@ -130,6 +135,34 @@ export const PracticeView: React.FC<PracticeViewProps> = ({
 
   return (
     <div className="space-y-3" data-testid="practice-view">
+      {activeAssignment && (
+        <section
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/45 bg-amber-400/10 px-4 py-3"
+          data-testid="practice-lesson-banner"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+              Active Teacher Assignment · {activeAssignment.sectionLabel} · Target{' '}
+              {activeAssignment.targetTempoPct}%
+            </div>
+            <div className="text-sm font-black text-white">{activeAssignment.pieceTitle}</div>
+            {activeAssignment.coachingNotes.length > 0 && (
+              <p className="mt-0.5 text-xs text-amber-100">
+                {activeAssignment.coachingNotes.join(' · ')}
+              </p>
+            )}
+          </div>
+          {onClearAssignment && (
+            <button
+              type="button"
+              onClick={onClearAssignment}
+              className="min-h-[40px] rounded-xl bg-slate-900/80 px-3 py-1.5 text-xs font-bold text-slate-200 hover:bg-slate-800"
+            >
+              Dismiss
+            </button>
+          )}
+        </section>
+      )}
       {/* Control Cards */}
       <div className="grid gap-3 lg:grid-cols-12">
         {/* Tempo & Loop */}

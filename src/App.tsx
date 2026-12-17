@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   Check,
+  ClipboardList,
   Copy,
   Gauge,
   GraduationCap,
@@ -63,7 +64,14 @@ import { PracticeView } from './components/PracticeView';
 import { TunerView } from './components/TunerView';
 import { KioskView } from './components/KioskView';
 import { ControllerView } from './components/ControllerView';
+import { LessonsView } from './components/LessonsView';
 import { SongbookDrawer } from './components/SongbookDrawer';
+import {
+  loadLessonWorkspace,
+  saveLessonWorkspace,
+  type LessonWorkspaceState,
+  type PracticeAssignment,
+} from './engine/practicePlan';
 
 const COMPUTER_KEY_TO_MIDI: Record<string, number> = {
   z: 48, // C3
@@ -99,7 +107,15 @@ function parseInitialRoute(): { mode: AppMode; roomCode: string } {
   const url = new URL(window.location.href);
   const path = url.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
   const modeParam = (url.searchParams.get('mode') || path || 'jam').toLowerCase();
-  const validModes: AppMode[] = ['jam', 'learn', 'practice', 'tuner', 'kiosk', 'controller'];
+  const validModes: AppMode[] = [
+    'jam',
+    'learn',
+    'practice',
+    'tuner',
+    'lessons',
+    'kiosk',
+    'controller',
+  ];
   const mode: AppMode = validModes.includes(modeParam as AppMode)
     ? (modeParam as AppMode)
     : 'jam';
@@ -126,6 +142,7 @@ const MODE_NAV: Array<{
   { id: 'learn', label: 'Learn', icon: GraduationCap },
   { id: 'practice', label: 'Practice', icon: Gauge },
   { id: 'tuner', label: 'Tuner', icon: Waves },
+  { id: 'lessons', label: 'Lessons', icon: ClipboardList },
   { id: 'kiosk', label: 'Kiosk', icon: Monitor },
   { id: 'controller', label: 'Remote', icon: Smartphone },
 ];
@@ -137,6 +154,10 @@ export const App: React.FC = () => {
   const [songId, setSongId] = useState<string>(SONGS[0].id);
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
   const [progress, setProgress] = useState(() => loadProgress());
+  const [lessonWorkspace, setLessonWorkspace] = useState<LessonWorkspaceState>(() =>
+    loadLessonWorkspace()
+  );
+  const [activeAssignment, setActiveAssignment] = useState<PracticeAssignment | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentBeat, setCurrentBeat] = useState(0);
@@ -728,6 +749,12 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (mode === 'lessons' && micState.status === 'listening') {
+      stopMic();
+    }
+  }, [mode, micState.status, stopMic]);
+
+  useEffect(() => {
     return () => {
       micRef.current?.stop();
     };
@@ -831,6 +858,25 @@ export const App: React.FC = () => {
   const sendControllerCommand = useCallback((cmd: RemoteCommand) => {
     syncRef.current?.sendCommand(cmd);
   }, []);
+
+  const updateLessonWorkspace = useCallback((next: LessonWorkspaceState) => {
+    setLessonWorkspace(next);
+    saveLessonWorkspace(next);
+  }, []);
+
+  const handleLaunchAssignmentPractice = useCallback(
+    (assignment: PracticeAssignment) => {
+      setActiveAssignment(assignment);
+      updateSettings({
+        tempoMultiplier: Math.max(0.5, Math.min(1.25, assignment.targetTempoPct / 100)),
+      });
+      if (assignment.songId && SONGS.some((s) => s.id === assignment.songId)) {
+        handleSelectSong(assignment.songId);
+      }
+      setMode('practice');
+    },
+    [handleSelectSong, updateSettings]
+  );
 
   const togglePlay = useCallback(() => {
     void ensureAudioUnlocked();
@@ -950,7 +996,7 @@ export const App: React.FC = () => {
                 <div className="text-sm font-black tracking-tight text-white sm:text-base">
                   Family Jam
                 </div>
-                <div className="text-[10px] font-semibold text-slate-400">
+                <div className="hidden text-[10px] font-semibold text-slate-400 xl:block">
                   Cooperative Music Studio
                 </div>
               </div>
@@ -1013,7 +1059,7 @@ export const App: React.FC = () => {
                     data-testid={`nav-mode-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setMode(item.id)}
-                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 lg:px-3 ${
                       active
                         ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1040,7 +1086,7 @@ export const App: React.FC = () => {
                 }`}
               >
                 {audioUnlocked ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                <span className="hidden sm:inline">{audioUnlocked ? 'Sound Ready' : 'Enable Sound'}</span>
+                <span className="hidden xl:inline">{audioUnlocked ? 'Sound Ready' : 'Enable Sound'}</span>
               </button>
 
               <button
@@ -1058,7 +1104,7 @@ export const App: React.FC = () => {
                 }`}
               >
                 {isMicActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-                <span className="hidden sm:inline">
+                <span className="hidden xl:inline">
                   {isMicStarting ? 'Starting…' : isMicActive ? 'Mic On' : 'Mic'}
                 </span>
               </button>
@@ -1066,7 +1112,7 @@ export const App: React.FC = () => {
               <div
                 title={midiState.message}
                 data-testid="midi-status-badge"
-                className={`hidden min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold lg:inline-flex ${
+                className={`hidden min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold xl:inline-flex ${
                   midiState.status === 'connected'
                     ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
                     : midiState.status === 'denied'
@@ -1185,6 +1231,8 @@ export const App: React.FC = () => {
             matchedNoteIds={matchedNoteIds}
             settings={settings}
             progress={progress}
+            activeAssignment={activeAssignment}
+            onClearAssignment={() => setActiveAssignment(null)}
             onTogglePlay={togglePlay}
             onRestart={() => {
               const sec = song.sections.find((s) => s.id === loopSectionId);
@@ -1208,6 +1256,15 @@ export const App: React.FC = () => {
             onStartMic={() => void startMic()}
             onStopMic={stopMic}
             onPlayReferenceTone={handlePlayReferenceTone}
+          />
+        )}
+
+        {mode === 'lessons' && (
+          <LessonsView
+            songs={SONGS}
+            workspace={lessonWorkspace}
+            onUpdateWorkspace={updateLessonWorkspace}
+            onLaunchPractice={handleLaunchAssignmentPractice}
           />
         )}
 

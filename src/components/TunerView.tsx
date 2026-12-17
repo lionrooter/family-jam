@@ -10,6 +10,9 @@ import {
   TUNER_PRESETS,
   type TunerPreset,
 } from '../audio/pitchEngine';
+import { PianoTuningCheck } from './PianoTuningCheck';
+
+type TunerModeTab = TunerPreset['id'] | 'piano-check';
 
 interface TunerViewProps {
   pitch: PitchReading | null;
@@ -26,13 +29,13 @@ export const TunerView: React.FC<TunerViewProps> = ({
   onStopMic,
   onPlayReferenceTone,
 }) => {
-  const [presetId, setPresetId] = useState<TunerPreset['id']>('guitar');
+  const [presetId, setPresetId] = useState<TunerModeTab>('guitar');
   const [lockedMidi, setLockedMidi] = useState<number | null>(null);
 
-  const preset = TUNER_PRESETS[presetId];
+  const preset = presetId === 'piano-check' ? TUNER_PRESETS.chromatic : TUNER_PRESETS[presetId];
 
   const evaluation = useMemo(() => {
-    if (!pitch) return null;
+    if (!pitch || presetId === 'piano-check') return null;
     if (lockedMidi !== null) {
       return {
         label: midiToNoteName(lockedMidi),
@@ -96,7 +99,7 @@ export const TunerView: React.FC<TunerViewProps> = ({
         </div>
 
         {/* Preset Tabs */}
-        <div className="mt-4 grid grid-cols-3 gap-2">
+        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
           {(['guitar', 'ukulele', 'chromatic'] as const).map((id) => {
             const p = TUNER_PRESETS[id];
             const active = presetId === id;
@@ -120,6 +123,24 @@ export const TunerView: React.FC<TunerViewProps> = ({
               </button>
             );
           })}
+          <button
+            type="button"
+            data-testid="tuner-preset-piano-check"
+            onClick={() => {
+              setPresetId('piano-check');
+              setLockedMidi(null);
+            }}
+            className={`min-h-[52px] rounded-xl border p-2.5 text-left transition ${
+              presetId === 'piano-check'
+                ? 'border-amber-400 bg-amber-400/15 text-white'
+                : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:border-slate-600'
+            }`}
+          >
+            <div className="text-sm font-extrabold">Piano Health Check</div>
+            <div className="mt-0.5 truncate text-[11px] text-slate-400">
+              Detect drift & sour unisons
+            </div>
+          </button>
         </div>
 
         {/* Mic Error / HTTPS Recovery Card */}
@@ -148,6 +169,15 @@ export const TunerView: React.FC<TunerViewProps> = ({
         )}
       </section>
 
+      {presetId === 'piano-check' ? (
+        <PianoTuningCheck
+          pitch={pitch}
+          isMicListening={isListening}
+          onStartMic={onStartMic}
+          onPlayReferenceTone={onPlayReferenceTone}
+        />
+      ) : (
+      <>
       {/* Main Analog Cents Gauge */}
       <section className="rounded-3xl border border-slate-800 bg-gradient-to-b from-slate-900 to-slate-950 p-4 text-center shadow-2xl sm:p-5">
         <div className="mx-auto max-w-md">
@@ -357,6 +387,8 @@ export const TunerView: React.FC<TunerViewProps> = ({
             })}
           </div>
         </section>
+      )}
+      </>
       )}
     </div>
   );

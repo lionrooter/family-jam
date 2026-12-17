@@ -1,4 +1,4 @@
-export type AppMode = 'jam' | 'learn' | 'practice' | 'tuner' | 'kiosk' | 'controller';
+export type AppMode = 'jam' | 'learn' | 'practice' | 'tuner' | 'lessons' | 'kiosk' | 'controller';
 
 export type Difficulty = 'easy' | 'standard' | 'full';
 
