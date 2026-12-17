@@ -1,10 +1,46 @@
 # Family Jam
 
-A standalone piano practice and cooperative family music web app built for iPad, shared piano-station monitors, and lightweight touchscreen controllers.
+A zero-sign-in, standalone cooperative family music, piano learning, rhythm practice, and chromatic tuner web app designed for iPad Safari (PWA), 27–32" piano-station monitors, USB Web MIDI keyboards, and phone remote controllers.
 
 ## Core Modes
-- **Learn** — guided piano lessons, left/right hand & fingering cues, real-time note feedback.
-- **Practice** — rhythm challenges, adjustable tempo, calibration, and progression.
-- **Family Jam** — cooperative multi-instrument play (piano + guitar + ukulele + lyrics) with synchronized chords, backing tracks, and no-fail group scoring.
-- **Chromatic Tuner** — real-time microphone pitch detection for piano, guitar (E-A-D-G-B-E), and ukulele (G-C-E-A).
-- **Controller & Kiosk** — iPad PWA Home Screen support, Web MIDI keyboard support, lightweight remote controller view, and shared display kiosk mode.
+
+- **Family Jam (Centerpiece)** — Cooperative multi-instrument play where everyone plays the same song at their own difficulty level (`Easy`, `Standard`, `Full`):
+  - **Piano:** Falling notes waterfall aligned pixel-for-pixel with a multi-touch keyboard, hand color-coding (Right Hand amber, Left Hand sky), note labels, and finger numbers (`1`–`5`).
+  - **Guitar & Ukulele:** Live 6-string guitar and 4-string ukulele fretboard diagrams, upcoming chord preview, animated strum patterns (`↓ · ↓ ↑`), and instant chord audio preview.
+  - **Vocals & Backing Track:** Synchronized lyrics, Web Audio backing chord strums + upright bass, and encouraging cooperative no-fail harmony scoring.
+  - **Configurable Band Roster:** Player labels are generic and editable at runtime (`Piano`, `Guitar`, `Ukulele`, `Vocals`).
+- **Learn** — Guided piano lessons with left/right hand isolation, finger-number cues, interactive **Wait-for-Note** mode (pauses until you play the highlighted key via touch, USB MIDI, or microphone), and instant encouraging feedback.
+- **Practice** — Adjustable tempo (`50%`–`125%`), seamless loopable song sections, audio/visual latency calibration (`-150ms` to `+150ms` combined with `AudioContext.outputLatency` / `baseLatency`), local progress tracking, and an optional local-only overhead camera preview (disabled by default, never recorded or uploaded).
+- **Chromatic Tuner** — Real-time McLeod Pitch Method (MPM) DSP pitch detection on raw Float32 PCM frames (`AudioWorkletNode` with fallback) with string-by-string presets for **Guitar** (`E2–A2–D3–G3–B3–E4`), **Ukulele** (`G4–C4–E4–A4`), and **Chromatic / Piano**, reference tone playback, analog cents meter, and explicit HTTPS / iPad Safari microphone recovery guidance.
+- **Kiosk Display (`/kiosk`)** — High-contrast, arm's-length layout for a landscape monitor mounted above a piano, featuring **Auto-Start on First Note** and live room pairing.
+- **Remote Controller (`/controller?room=CODE`)** — Lightweight touchscreen view optimized for phones to select songs, change tempo, start/pause, toggle backing/click, and switch display modes over WebSocket room sync (with automatic `BroadcastChannel` fallback).
+
+## Hardware & Browser Notes
+
+- **iPad Safari & PWA:** Multi-touch pointer tracking (`touch-action: none`) supports simultaneous chords without scrolling or zoom interference, paired with one-tap `AudioContext` unlock and Add-to-Home-Screen PWA manifest/service worker. Microphone access on iPad Safari requires serving over **HTTPS**.
+- **USB MIDI Keyboards:** Plug-and-play Web MIDI support on Chromium (Linux / macOS / Windows), with automatic graceful fallback to the multi-touch piano and acoustic microphone on browsers without Web MIDI (such as iPad Safari).
+
+## Local Development & Verification
+
+```bash
+pnpm install
+pnpm dev            # Vite dev server (http://localhost:5173)
+pnpm build          # Type-check and build production bundle
+pnpm start          # Run production static + WebSocket relay server (PORT=4173)
+```
+
+### Tests
+
+```bash
+pnpm test:unit      # Deterministic MPM DSP accuracy (±5 cents across C3–C6, E2–E4, G4–A4), songbook & scoring tests
+pnpm test:e2e       # Headless Playwright E2E across iPad (1180x820), desktop (1440x900), and mobile (390x844)
+```
+
+## Docker Deployment
+
+```bash
+docker build -t family-jam .
+docker run -d --name family-jam -p 127.0.0.1:3026:3000 --restart unless-stopped family-jam
+```
+
+Health check endpoint: `GET /healthz`.
