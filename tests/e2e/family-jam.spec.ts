@@ -185,7 +185,7 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
         { midi: 57, freq: 220 * Math.pow(2, -18 / 1200) }, // A3 -18 cents
       ];
       for (const t of targets) {
-        for (let i = 0; i < 10; i++) {
+        for (let i = 0; i < 16; i++) {
           w.__familyJamTest?.injectPitch({
             frequency: t.freq,
             midi: t.midi - 0.2,
@@ -193,13 +193,14 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
             noteName: 'Key',
             cents: -20,
             clarity: 0.97,
-            rms: 0.4 * Math.exp(-i * 0.06),
-            timestamp: Date.now() + i * 20,
+            rms: 0.4 * Math.exp(-i * 0.05),
+            timestamp: Date.now() + i * 25 + t.midi * 1000,
           });
-          await new Promise((r) => setTimeout(r, 15));
+          await new Promise((r) => setTimeout(r, 12));
         }
       }
     });
+    await expect(page.getByTestId('piano-health-headline')).toContainText('Preliminary (4/9 keys)');
     await expect(page.getByTestId('piano-health-headline')).toContainText('Schedule a piano tuner');
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, '09-ipad-1180x820-piano-health-check.png'),
@@ -264,6 +265,10 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await expect(page.getByTestId('practice-view')).toBeVisible();
     await expect(page.getByTestId('practice-lesson-banner')).toContainText('Use curved finger 5 on G4');
     await expect(page.getByTestId('practice-tempo-readout')).toContainText('75%');
+
+    // Navigate back to Lessons and confirm stamped markers were preserved across mode switches
+    await page.getByTestId('nav-mode-lessons').click();
+    await expect(page.getByTestId('lesson-markers-list')).toContainText('Bars 1-4 smooth fingering');
 
     expect(consoleErrors).toEqual([]);
     await context.close();

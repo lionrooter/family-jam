@@ -5,8 +5,6 @@ export interface PianoCheckKey {
   midi: number;
   label: string;
   register: 'bass' | 'mid' | 'treble';
-  /** Typical acoustic piano Railsback stretch offset in cents relative to strict A440 ET. */
-  railsbackCents: number;
 }
 
 export interface PianoKeyMeasurement {
@@ -28,13 +26,16 @@ export interface PianoKeyMeasurement {
   sampleCount: number;
 }
 
-export type PianoHealthVerdict = 'in-tune' | 'minor-drift' | 'needs-tuning';
+export type PianoHealthVerdict = 'preliminary' | 'in-tune' | 'minor-drift' | 'needs-tuning';
 
 export interface PianoHealthReport {
   verdict: PianoHealthVerdict;
+  isPreliminary: boolean;
+  isCompleteSweep: boolean;
   headline: string;
   recommendation: string;
   keysMeasured: number;
+  totalSweepKeys: number;
   meanOffsetCents: number;
   meanAbsErrorCents: number;
   maxAbsErrorCents: number;
@@ -50,16 +51,18 @@ export interface PianoHealthReport {
  * covering three full octaves of A (A2–A5) and C (C3–C5) plus fifths (F3, F4).
  */
 export const PIANO_CHECK_SWEEP: PianoCheckKey[] = [
-  { midi: 45, label: 'A2', register: 'bass', railsbackCents: -3.5 },
-  { midi: 48, label: 'C3', register: 'bass', railsbackCents: -2.5 },
-  { midi: 53, label: 'F3', register: 'bass', railsbackCents: -1.5 },
-  { midi: 57, label: 'A3', register: 'mid', railsbackCents: -0.8 },
-  { midi: 60, label: 'C4', register: 'mid', railsbackCents: 0.0 },
-  { midi: 65, label: 'F4', register: 'mid', railsbackCents: 0.4 },
-  { midi: 69, label: 'A4', register: 'mid', railsbackCents: 0.0 },
-  { midi: 72, label: 'C5', register: 'treble', railsbackCents: 1.5 },
-  { midi: 81, label: 'A5', register: 'treble', railsbackCents: 4.5 },
+  { midi: 45, label: 'A2', register: 'bass' },
+  { midi: 48, label: 'C3', register: 'bass' },
+  { midi: 53, label: 'F3', register: 'bass' },
+  { midi: 57, label: 'A3', register: 'mid' },
+  { midi: 60, label: 'C4', register: 'mid' },
+  { midi: 65, label: 'F4', register: 'mid' },
+  { midi: 69, label: 'A4', register: 'mid' },
+  { midi: 72, label: 'C5', register: 'treble' },
+  { midi: 81, label: 'A5', register: 'treble' },
 ];
+
+export const MIN_KEYS_FOR_VERDICT = 4;
 
 /**
  * Approximates a standard acoustic piano Railsback stretch curve in cents relative to A440 ET.
@@ -99,7 +102,7 @@ function stdDev(values: number[]): number {
 
 /**
  * Estimates amplitude beating (unison wobble) from a sequence of sustain RMS values
- * by detrending exponential/linear natural piano decay and measuring residual ripple.
+ * by detrending exponential natural piano decay and measuring residual ripple.
  */
 export function estimateUnisonBeatDepth(rmsSeries: number[]): number {
   if (rmsSeries.length < 6) return 0;
@@ -107,7 +110,6 @@ export function estimateUnisonBeatDepth(rmsSeries: number[]): number {
   const meanRms = rmsSeries.reduce((a, b) => a + b, 0) / n;
   if (meanRms <= 1e-4) return 0;
 
-  // Linear regression on log-RMS approximates natural exponential piano string decay.
   const logs = rmsSeries.map((v) => Math.log(Math.max(1e-5, v)));
   const meanX = (n - 1) / 2;
   const meanY = logs.reduce((a, b) => a + b, 0) / n;
@@ -121,7 +123,6 @@ export function estimateUnisonBeatDepth(rmsSeries: number[]): number {
   const slope = den > 0 ? num / den : 0;
   const intercept = meanY - slope * meanX;
 
-  // Measure residual relative modulation around the fitted decay curve.
   let sumSqRatio = 0;
   for (let i = 0; i < n; i++) {
     const expected = Math.exp(intercept + slope * i);
@@ -143,7 +144,6 @@ export function analyzePianoKeyCapture(
 ): PianoKeyMeasurement | null {
   if (frames.length < 4) return null;
 
-  // Drop first 2 frames when we have enough samples to avoid hammer-attack pitch pull
   const steady = frames.length >= 8 ? frames.slice(2) : frames;
   const freqs = steady.map((f) => f.frequency);
   const rawCentsList = steady.map((f) => computeCentsOff(f.frequency, targetMidi));
@@ -188,15 +188,22 @@ export function analyzePianoKeyCapture(
 }
 
 /**
- * Evaluates an entire set of measured piano keys into an overall tuning health verdict.
+ * Evaluates measured piano keys into an overall tuning health verdict.
+ * Requires at least 4 keys across >= 2 registers before issuing a pitch-sag or full tuning verdict.
  */
 export function evaluatePianoHealth(measurements: PianoKeyMeasurement[]): PianoHealthReport {
+  const totalSweepKeys = PIANO_CHECK_SWEEP.length;
+
   if (measurements.length === 0) {
     return {
-      verdict: 'in-tune',
+      verdict: 'preliminary',
+      isPreliminary: true,
+      isCompleteSweep: false,
       headline: 'No keys measured yet',
-      recommendation: 'Strike and hold each prompted piano key for about 1.5 seconds to measure tuning health.',
+      recommendation:
+        'Strike and hold each prompted piano key for about 1.5 seconds to evaluate tuning health.',
       keysMeasured: 0,
+      totalSweepKeys,
       meanOffsetCents: 0,
       meanAbsErrorCents: 0,
       maxAbsErrorCents: 0,
@@ -225,9 +232,10 @@ export function evaluatePianoHealth(measurements: PianoKeyMeasurement[]): PianoH
     }
   }
 
-  // Octave consistency: compare keys sharing pitch class (e.g., A2/A3/A4/A5 or C3/C4/C5)
   const byPitchClass = new Map<number, number[]>();
+  const registers = new Set<string>();
   for (const m of measurements) {
+    registers.add(m.register);
     const pc = ((m.midi % 12) + 12) % 12;
     const arr = byPitchClass.get(pc) ?? [];
     arr.push(m.adjustedCentsOff);
@@ -246,14 +254,41 @@ export function evaluatePianoHealth(measurements: PianoKeyMeasurement[]): PianoH
     .filter((m) => m.unisonStatus === 'sour')
     .map((m) => m.label);
 
-  // Uniform pitch sag: average pitch dropped >= 12 cents flat with consistent direction across keys
-  const allSameDirection =
-    measurements.length >= 4 &&
-    measurements.every((m) => Math.sign(m.adjustedCentsOff) === Math.sign(meanOffsetCents));
-  const uniformPitchSag = Math.abs(meanOffsetCents) >= 12 && (allSameDirection || octaveSpreadCents <= 12);
+  const isCompleteSweep = measurements.length >= totalSweepKeys;
+  const hasEnoughForVerdict = measurements.length >= MIN_KEYS_FOR_VERDICT && registers.size >= 2;
+
+  if (!hasEnoughForVerdict) {
+    return {
+      verdict: 'preliminary',
+      isPreliminary: true,
+      isCompleteSweep: false,
+      headline: `Preliminary reading (${measurements.length} of ${totalSweepKeys} keys measured)`,
+      recommendation: `Measure at least ${MIN_KEYS_FOR_VERDICT} keys across bass, middle, and treble registers for a reliable tuning verdict.`,
+      keysMeasured: measurements.length,
+      totalSweepKeys,
+      meanOffsetCents,
+      meanAbsErrorCents,
+      maxAbsErrorCents,
+      octaveSpreadCents,
+      uniformPitchSag: false,
+      sourUnisonLabels,
+      worstKeyLabel,
+      measurements,
+    };
+  }
+
+  const allSameDirection = measurements.every(
+    (m) => Math.sign(m.adjustedCentsOff) === Math.sign(meanOffsetCents)
+  );
+  const uniformPitchSag =
+    Math.abs(meanOffsetCents) >= 12 && (allSameDirection || octaveSpreadCents <= 12);
+
+  const prefix = isCompleteSweep
+    ? ''
+    : `Preliminary (${measurements.length}/${totalSweepKeys} keys) · `;
 
   let verdict: PianoHealthVerdict = 'in-tune';
-  let headline = 'Piano is in good tune';
+  let headline = `${prefix}Piano is in good tune`;
   let recommendation =
     'Pitch center and unisons look healthy. Keep humidity steady (40–45% RH) and check again in 6 months.';
 
@@ -266,15 +301,15 @@ export function evaluatePianoHealth(measurements: PianoKeyMeasurement[]): PianoH
   ) {
     verdict = 'needs-tuning';
     if (uniformPitchSag && meanOffsetCents <= -12) {
-      headline = `Schedule a piano tuner (pitch sagged ${meanOffsetCents}¢ flat)`;
+      headline = `${prefix}Schedule a piano tuner (pitch sagged ${meanOffsetCents}¢ flat)`;
       recommendation =
         'The piano has dropped noticeably below A440 across registers. Ask your piano technician about a pitch raise plus fine tuning.';
     } else if (sourUnisonLabels.length >= 2) {
-      headline = `Needs tuning — sour unisons on ${sourUnisonLabels.join(', ')}`;
+      headline = `${prefix}Needs tuning — sour unisons on ${sourUnisonLabels.join(', ')}`;
       recommendation =
         'Multiple keys show strong unison beating ("honky-tonk" wobble). A standard technician tuning will restore clean tone.';
     } else {
-      headline = `Needs tuning (up to ${maxAbsErrorCents}¢ off${worstKeyLabel ? ` on ${worstKeyLabel}` : ''})`;
+      headline = `${prefix}Needs tuning (up to ${maxAbsErrorCents}¢ off${worstKeyLabel ? ` on ${worstKeyLabel}` : ''})`;
       recommendation =
         'Key drift exceeds comfortable ear tolerance. Schedule a standard acoustic piano tuning.';
     }
@@ -285,16 +320,19 @@ export function evaluatePianoHealth(measurements: PianoKeyMeasurement[]): PianoH
     octaveSpreadCents > 10
   ) {
     verdict = 'minor-drift';
-    headline = 'Minor tuning drift — playable now, plan a tune soon';
+    headline = `${prefix}Minor tuning drift — playable now, plan a tune soon`;
     recommendation =
       'Still fine for daily practice, though a few keys or unisons are starting to drift. Good time to plan your next seasonal tuning.';
   }
 
   return {
     verdict,
+    isPreliminary: !isCompleteSweep,
+    isCompleteSweep,
     headline,
     recommendation,
     keysMeasured: measurements.length,
+    totalSweepKeys,
     meanOffsetCents,
     meanAbsErrorCents,
     maxAbsErrorCents,
@@ -307,9 +345,13 @@ export function evaluatePianoHealth(measurements: PianoKeyMeasurement[]): PianoH
 }
 
 export function formatTechnicianReport(report: PianoHealthReport, stretchMode: boolean): string {
+  const statusTag = report.isCompleteSweep
+    ? `Complete Sweep (${report.keysMeasured}/${report.totalSweepKeys} keys)`
+    : `Partial Sweep (${report.keysMeasured}/${report.totalSweepKeys} keys — Preliminary)`;
   const lines = [
     `Family Jam — Acoustic Piano Tuning Health Check`,
     `Date: ${new Date().toISOString().slice(0, 10)}`,
+    `Coverage: ${statusTag}`,
     `Reference: ${stretchMode ? 'A440 + Railsback Acoustic Stretch' : 'Strict A440 Equal Temperament'}`,
     `Verdict: ${report.headline}`,
     `Summary: Avg offset ${report.meanOffsetCents >= 0 ? '+' : ''}${report.meanOffsetCents}¢ | Avg abs error ${report.meanAbsErrorCents}¢ | Max error ${report.maxAbsErrorCents}¢ | Octave spread ${report.octaveSpreadCents}¢`,

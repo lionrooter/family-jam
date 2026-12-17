@@ -12,7 +12,7 @@ source .venv/bin/activate
 pip install faster-whisper
 ```
 
-## CLI Usage (Analyze Any Recorded Lesson File)
+## CLI Usage (Works with Recordings from iPad, Phone, or Desktop)
 
 Works with `.m4a` (iPad Voice Memos / Safari), `.webm` (Chromium / Family Jam Recorder), `.wav`, or `.mp3`:
 
@@ -35,13 +35,15 @@ Then open **Family Jam → Lessons → Import Plan JSON** and select `practice-p
 
 ## Optional Local Server Mode
 
-Run the analyzer as a local HTTP endpoint (`127.0.0.1:8791`) so Family Jam's optional runtime-configured **Local Analyzer** panel can analyze a recorded clip in one tap:
+Run the analyzer as a local HTTP endpoint (`127.0.0.1:8791`) with an explicit `--allow-origin` matching your Family Jam URL (CORS is disabled by default so unrelated websites cannot access it):
 
 ```bash
 python3 analyze_lesson.py --serve \
   --host 127.0.0.1 \
   --port 8791 \
-  --allow-origin "https://your-local-family-jam-host" \
+  --allow-origin "http://localhost:4173" \
   --llm-base-url http://127.0.0.1:11434/v1 \
   --llm-model qwen2.5:14b
 ```
+
+> **iPad Safari note:** `http://127.0.0.1:8791` only reaches the same computer running the browser. To analyze directly from an iPad over your private LAN/tailnet, place the local analyzer behind a private HTTPS reverse proxy (e.g., Tailscale Serve or Caddy) and pass that exact `https://` origin to `--allow-origin`, or simply download the `.m4a` + markers JSON and run the CLI above.

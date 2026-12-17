@@ -4,13 +4,6 @@ Local-only Music Lesson Analyzer for Family Jam.
 
 Runs 100% on user-owned hardware (local faster-whisper + local OpenAI-compatible LLM).
 Never sends audio or transcripts to external cloud services.
-
-Features:
-  - Transcribes back-to-back music lessons locally with timestamps.
-  - Splits sessions per student using either explicit Family Jam marker timestamps
-    or automatic handoff detection (spoken transition cues + bench-swap silence gaps).
-  - Extracts structured Practice Plan v1 JSON ready to import into Family Jam -> Lessons.
-  - Optional local HTTP server (--serve) for direct browser-to-local-host analysis.
 """
 
 from __future__ import annotations
@@ -24,7 +17,10 @@ import os
 import re
 import sys
 import tempfile
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -43,10 +39,46 @@ HANDOFF_PHRASES = (
     "who's next",
 )
 
+ALLOWED_AUDIO_EXTENSIONS = {".webm", ".m4a", ".mp4", ".wav", ".mp3", ".ogg"}
+MAX_UPLOAD_BYTES = 250 * 1024 * 1024
+
 
 def slugify_student(label: str, index: int) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", label.strip().lower()).strip("-")
     return slug or f"student-{index + 1}"
+
+
+def sanitize_students(raw_students: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_students, list):
+        return [
+            {"id": "student-1", "label": "Student 1"},
+            {"id": "student-2", "label": "Student 2"},
+        ]
+    seen: set[str] = set()
+    cleaned: list[dict[str, str]] = []
+    for idx, item in enumerate(raw_students):
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        raw_label = item.get("label")
+        if not isinstance(raw_id, str) or not raw_id.strip():
+            continue
+        sid = raw_id.strip()[:32]
+        if sid in seen:
+            continue
+        seen.add(sid)
+        label = (
+            raw_label.strip()[:28]
+            if isinstance(raw_label, str) and raw_label.strip()
+            else f"Student {idx + 1}"
+        )
+        cleaned.append({"id": sid, "label": label})
+    if not cleaned:
+        return [
+            {"id": "student-1", "label": "Student 1"},
+            {"id": "student-2", "label": "Student 2"},
+        ]
+    return cleaned
 
 
 def transcribe_audio_local(
@@ -88,32 +120,37 @@ def detect_student_turns(
 ) -> dict[str, list[dict[str, Any]]]:
     """
     Assign each transcript segment to a student ID.
-    Uses explicit student-turn markers if supplied; otherwise detects handoffs from
-    spoken transition phrases, student name mentions, and bench-swap silence gaps.
+    Uses explicit student-turn markers whenever at least 1 valid marker is supplied;
+    otherwise detects handoffs automatically from spoken cues + bench-swap silence gaps.
     """
-    if not students:
-        students = [{"id": "student-1", "label": "Student 1"}]
-
+    students = sanitize_students(students)
     grouped: dict[str, list[dict[str, Any]]] = {s["id"]: [] for s in students}
     if not segments:
         return grouped
 
-    # 1. Explicit markers exported from Family Jam take highest precedence.
+    # 1. Trust explicit student-turn markers whenever >= 1 valid marker is present.
     turn_markers = sorted(
-        [m for m in (markers or []) if m.get("type") == "student-turn"],
+        [
+            m
+            for m in (markers or [])
+            if isinstance(m, dict)
+            and m.get("type") == "student-turn"
+            and m.get("studentId") in grouped
+        ],
         key=lambda m: float(m.get("timestampSec", 0)),
     )
-    if len(turn_markers) >= 2:
+    if len(turn_markers) >= 1:
+        default_id = str(turn_markers[0]["studentId"])
         for seg in segments:
             t = float(seg["start"])
-            chosen_id = students[0]["id"]
+            chosen_id = default_id
             for m in turn_markers:
-                if float(m.get("timestampSec", 0)) <= t and m.get("studentId") in grouped:
+                if float(m.get("timestampSec", 0)) <= t:
                     chosen_id = str(m["studentId"])
             grouped[chosen_id].append(seg)
         return grouped
 
-    # 2. Automatic handoff detection for continuous recordings (e.g., Voice Memos).
+    # 2. Automatic handoff detection for continuous recordings without markers.
     if len(students) == 1:
         grouped[students[0]["id"]] = list(segments)
         return grouped
@@ -127,7 +164,7 @@ def detect_student_turns(
         end = float(seg["end"])
         text_lower = seg["text"].lower()
         elapsed_in_turn = start - turn_started_at
-        gap = start - prev_end
+        gap = max(0.0, start - prev_end)
 
         if current_idx + 1 < len(students) and elapsed_in_turn >= min_turn_seconds:
             next_student = students[current_idx + 1]
@@ -164,13 +201,15 @@ def fallback_extract_assignments(
     student_markers = [
         m
         for m in markers
-        if m.get("type") == "section-note" and m.get("studentId") == student["id"]
+        if isinstance(m, dict)
+        and m.get("type") == "section-note"
+        and m.get("studentId") == student["id"]
     ]
     coaching_notes: list[str] = []
     for m in student_markers:
         text = str(m.get("text", "")).strip()
         if text:
-            coaching_notes.append(text)
+            coaching_notes.append(text[:200])
 
     practice_keywords = (
         "measure",
@@ -199,17 +238,23 @@ def fallback_extract_assignments(
     if not coaching_notes:
         return []
 
+    stamp = int(time.time())
+    aid = f"lesson-{student['id']}-{stamp}"
     return [
         {
-            "id": f"lesson-{student['id']}-1",
+            "id": aid,
             "studentId": student["id"],
             "pieceTitle": f"{student['label']} Lesson Focus",
             "sectionLabel": "Teacher Highlighted Sections",
             "coachingNotes": coaching_notes[:6],
             "targetTempoPct": 80,
             "checklist": [
-                {"id": f"chk-{student['id']}-1", "text": "Practice hands separately slowly first", "done": False},
-                {"id": f"chk-{student['id']}-2", "text": "Review teacher notes above before full run-through", "done": False},
+                {"id": f"{aid}-c1", "text": "Practice hands separately slowly first", "done": False},
+                {
+                    "id": f"{aid}-c2",
+                    "text": "Review teacher notes above before full run-through",
+                    "done": False,
+                },
             ],
         }
     ]
@@ -231,7 +276,9 @@ def call_local_llm_for_plan(
         note_markers = [
             f"[{m.get('timestampSec', 0)}s MARKER] {m.get('text', '')}"
             for m in markers
-            if m.get("type") == "section-note" and m.get("studentId") == student["id"]
+            if isinstance(m, dict)
+            and m.get("type") == "section-note"
+            and m.get("studentId") == student["id"]
         ]
         block = f"=== {student['label']} (id={student['id']}) ===\n"
         if note_markers:
@@ -275,13 +322,15 @@ def call_local_llm_for_plan(
         body = json.loads(resp.read().decode("utf-8"))
 
     content = body["choices"][0]["message"]["content"].strip()
-    # Strip optional markdown code fences if emitted
     content = re.sub(r"^```(?:json)?\s*", "", content)
     content = re.sub(r"\s*```$", "", content)
     parsed = json.loads(content)
-    parsed.setdefault("version", 1)
-    parsed.setdefault("sessionDate", dt.date.today().isoformat())
-    parsed.setdefault("students", students)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("assignments"), list) or len(parsed["assignments"]) == 0:
+        raise ValueError("Local LLM did not return a valid Practice Plan JSON object with assignments.")
+
+    parsed["version"] = 1
+    parsed["sessionDate"] = parsed.get("sessionDate") or dt.date.today().isoformat()
+    parsed["students"] = students
     return parsed
 
 
@@ -294,33 +343,35 @@ def analyze_file(
     llm_model: str | None,
     llm_api_key: str,
 ) -> dict[str, Any]:
+    safe_students = sanitize_students(students)
+    safe_markers = [m for m in (markers or []) if isinstance(m, dict)]
     segments = transcribe_audio_local(audio_path, whisper_model=whisper_model)
-    grouped = detect_student_turns(segments, students=students, markers=markers)
+    grouped = detect_student_turns(segments, students=safe_students, markers=safe_markers)
 
     if llm_base_url and llm_model:
         try:
             return call_local_llm_for_plan(
-                students=students,
+                students=safe_students,
                 grouped_segments=grouped,
-                markers=markers,
+                markers=safe_markers,
                 base_url=llm_base_url,
                 model=llm_model,
                 api_key=llm_api_key,
             )
-        except (urllib.error.URLError, KeyError, ValueError, TimeoutError) as exc:
+        except (urllib.error.URLError, KeyError, ValueError, TypeError, TimeoutError, OSError) as exc:
             print(f"[warn] Local LLM call failed ({exc}); using deterministic extractor.", file=sys.stderr)
 
     assignments: list[dict[str, Any]] = []
-    for student in students:
+    for student in safe_students:
         assignments.extend(
-            fallback_extract_assignments(student, grouped.get(student["id"], []), markers)
+            fallback_extract_assignments(student, grouped.get(student["id"], []), safe_markers)
         )
 
     return {
         "version": 1,
         "sessionDate": dt.date.today().isoformat(),
-        "summary": f"Locally transcribed {len(segments)} speech segments across {len(students)} student slot(s).",
-        "students": students,
+        "summary": f"Locally transcribed {len(segments)} speech segments across {len(safe_students)} student slot(s).",
+        "students": safe_students,
         "assignments": assignments,
     }
 
@@ -334,111 +385,140 @@ def run_local_server(
     llm_api_key: str,
     allowed_origin: str,
 ) -> None:
+    analysis_lock = threading.Lock()
+
     class Handler(http.server.BaseHTTPRequestHandler):
-        def _send_cors(self) -> None:
-            self.send_header("Access-Control-Allow-Origin", allowed_origin)
+        def _origin_allowed(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            if not allowed_origin:
+                return False
+            return origin == allowed_origin
+
+        def _send_json(self, status: int, payload: dict[str, Any]) -> None:
+            body = json.dumps(payload, indent=2).encode("utf-8")
+            self.send_response(status)
+            if allowed_origin and self.headers.get("Origin") == allowed_origin:
+                self.send_header("Access-Control-Allow-Origin", allowed_origin)
+                self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS, GET")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_OPTIONS(self) -> None:  # noqa: N802
+            if not self._origin_allowed():
+                self.send_response(403)
+                self.end_headers()
+                return
             self.send_response(204)
-            self._send_cors()
+            if allowed_origin:
+                self.send_header("Access-Control-Allow-Origin", allowed_origin)
+                self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS, GET")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path == "/healthz":
-                body = json.dumps({"ok": True, "service": "family-jam-local-analyzer"}).encode()
-                self.send_response(200)
-                self._send_cors()
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(body)
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/healthz":
+                self._send_json(200, {"ok": True, "service": "family-jam-local-analyzer"})
                 return
-            self.send_response(404)
-            self.end_headers()
+            self._send_json(404, {"error": "Not found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            if self.path != "/analyze":
-                self.send_response(404)
-                self.end_headers()
+            path = urllib.parse.urlsplit(self.path).path
+            if path != "/analyze":
+                self._send_json(404, {"error": "Not found"})
                 return
 
-            content_type = self.headers.get("Content-Type", "")
-            content_length = int(self.headers.get("Content-Length", "0"))
-            if content_length <= 0 or content_length > 250 * 1024 * 1024:
-                self.send_response(400)
-                self._send_cors()
-                self.end_headers()
-                self.wfile.write(b'{"error":"Invalid upload size"}')
+            if not self._origin_allowed():
+                self._send_json(
+                    403,
+                    {"error": "Origin not allowed. Pass --allow-origin with your Family Jam URL."},
+                )
                 return
 
-            raw_body = self.rfile.read(content_length)
-            header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
-            msg = email.parser.BytesParser().parsebytes(header_bytes + raw_body)
-
-            audio_bytes: bytes | None = None
-            audio_ext = ".webm"
-            markers_payload: dict[str, Any] = {}
-
-            for part in msg.walk():
-                disp = part.get("Content-Disposition", "")
-                if 'name="audio"' in disp:
-                    audio_bytes = part.get_payload(decode=True)
-                    filename = part.get_filename() or "lesson.webm"
-                    audio_ext = Path(filename).suffix or ".webm"
-                elif 'name="markers"' in disp:
-                    raw_markers = part.get_payload(decode=True)
-                    if raw_markers:
-                        try:
-                            markers_payload = json.loads(raw_markers.decode("utf-8"))
-                        except ValueError:
-                            markers_payload = {}
-
-            if not audio_bytes:
-                self.send_response(400)
-                self._send_cors()
-                self.end_headers()
-                self.wfile.write(b'{"error":"Missing audio field"}')
+            if not analysis_lock.acquire(blocking=False):
+                self._send_json(429, {"error": "Another lesson analysis is currently running."})
                 return
 
-            students = markers_payload.get("students") or [
-                {"id": "student-1", "label": "Student 1"},
-                {"id": "student-2", "label": "Student 2"},
-            ]
-            markers = markers_payload.get("markers") or []
-
-            with tempfile.NamedTemporaryFile(suffix=audio_ext, delete=False) as tmp:
-                tmp.write(audio_bytes)
-                tmp_path = Path(tmp.name)
-
+            tmp_path: Path | None = None
             try:
+                content_type = self.headers.get("Content-Type", "")
+                try:
+                    content_length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, {"error": "Invalid Content-Length header"})
+                    return
+
+                if content_length <= 0 or content_length > MAX_UPLOAD_BYTES:
+                    self._send_json(400, {"error": "Invalid upload size"})
+                    return
+
+                raw_body = self.rfile.read(content_length)
+                header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
+                msg = email.parser.BytesParser().parsebytes(header_bytes + raw_body)
+
+                audio_bytes: bytes | None = None
+                audio_ext = ".webm"
+                markers_payload: dict[str, Any] = {}
+
+                for part in msg.walk():
+                    disp = part.get("Content-Disposition", "")
+                    if 'name="audio"' in disp:
+                        audio_bytes = part.get_payload(decode=True)
+                        filename = part.get_filename() or "lesson.webm"
+                        candidate_ext = Path(filename).suffix.lower()
+                        audio_ext = (
+                            candidate_ext if candidate_ext in ALLOWED_AUDIO_EXTENSIONS else ".webm"
+                        )
+                    elif 'name="markers"' in disp:
+                        raw_markers = part.get_payload(decode=True)
+                        if raw_markers:
+                            try:
+                                parsed_markers = json.loads(raw_markers.decode("utf-8"))
+                                if isinstance(parsed_markers, dict):
+                                    markers_payload = parsed_markers
+                            except ValueError:
+                                markers_payload = {}
+
+                if not audio_bytes:
+                    self._send_json(400, {"error": "Missing audio field"})
+                    return
+
+                students = sanitize_students(markers_payload.get("students"))
+                markers = markers_payload.get("markers")
+                safe_markers = markers if isinstance(markers, list) else []
+
+                with tempfile.NamedTemporaryFile(suffix=audio_ext, delete=False) as tmp:
+                    tmp.write(audio_bytes)
+                    tmp_path = Path(tmp.name)
+
                 plan = analyze_file(
                     audio_path=tmp_path,
                     students=students,
-                    markers=markers,
+                    markers=safe_markers,
                     whisper_model=whisper_model,
                     llm_base_url=llm_base_url,
                     llm_model=llm_model,
                     llm_api_key=llm_api_key,
                 )
-                body = json.dumps(plan, indent=2).encode("utf-8")
-                self.send_response(200)
-                self._send_cors()
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.end_headers()
-                self.wfile.write(body)
+                self._send_json(200, plan)
             except Exception as exc:  # noqa: BLE001
-                err_body = json.dumps({"error": str(exc)}).encode("utf-8")
-                self.send_response(500)
-                self._send_cors()
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(err_body)
+                print(f"[error] Local analysis failed: {exc}", file=sys.stderr)
+                self._send_json(500, {"error": "Local analysis failed. Check server logs for details."})
             finally:
-                tmp_path.unlink(missing_ok=True)
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                analysis_lock.release()
 
     httpd = http.server.ThreadingHTTPServer((host, port), Handler)
     print(f"Family Jam local lesson analyzer listening on http://{host}:{port}/analyze")
+    if not allowed_origin:
+        print("Note: browser CORS uploads disabled until --allow-origin <your-family-jam-origin> is set.")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -484,8 +564,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8791, help="Bind port for --serve (default: 8791)")
     parser.add_argument(
         "--allow-origin",
-        default="*",
-        help="Access-Control-Allow-Origin header for --serve (recommend your local Family Jam origin)",
+        default="",
+        help="Exact Family Jam browser origin allowed for CORS (disabled by default for security)",
     )
     args = parser.parse_args()
 
@@ -497,7 +577,7 @@ def main() -> int:
             llm_base_url=args.llm_base_url or None,
             llm_model=args.llm_model or None,
             llm_api_key=args.llm_api_key,
-            allowed_origin=args.allow_origin,
+            allowed_origin=args.allow_origin.strip(),
         )
         return 0
 
@@ -511,10 +591,12 @@ def main() -> int:
 
     markers_data: dict[str, Any] = {}
     if args.markers:
-        markers_data = json.loads(Path(args.markers).expanduser().read_text(encoding="utf-8"))
+        parsed_m = json.loads(Path(args.markers).expanduser().read_text(encoding="utf-8"))
+        if isinstance(parsed_m, dict):
+            markers_data = parsed_m
 
     if markers_data.get("students"):
-        students = markers_data["students"]
+        students = sanitize_students(markers_data["students"])
     else:
         labels = [s.strip() for s in args.students.split(",") if s.strip()]
         students = [{"id": slugify_student(lbl, i), "label": lbl} for i, lbl in enumerate(labels)]

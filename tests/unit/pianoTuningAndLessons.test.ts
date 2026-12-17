@@ -10,6 +10,7 @@ import {
 import { midiToFrequency, midiToNoteName } from '../../src/audio/pitchEngine';
 import {
   isValidLocalAnalyzerUrl,
+  mergeAssignmentsUnique,
   parsePracticePlanJson,
 } from '../../src/engine/practicePlan';
 import type { PitchReading } from '../../src/types/music';
@@ -99,10 +100,18 @@ describe('Acoustic Piano Tuning Health Check DSP', () => {
       makePianoFrames(72, 1.0, { beatAmp: 0.42, jitterCents: 4.8 }),
       true
     )!;
+    const cleanA2 = analyzePianoKeyCapture(45, makePianoFrames(45, -3.5), true)!;
+    const cleanC3 = analyzePianoKeyCapture(48, makePianoFrames(48, -2.5), true)!;
     expect(sourA4.unisonStatus).toBe('sour');
     expect(sourA4.status).toBe('out-of-tune');
 
-    const report = evaluatePianoHealth([sourA4, sourC5]);
+    // Single flat key must stay preliminary (never falsely trigger uniform pitch sag)
+    const singleFlat = analyzePianoKeyCapture(60, makePianoFrames(60, -20), true)!;
+    const singleReport = evaluatePianoHealth([singleFlat]);
+    expect(singleReport.verdict).toBe('preliminary');
+    expect(singleReport.uniformPitchSag).toBe(false);
+
+    const report = evaluatePianoHealth([cleanA2, cleanC3, sourA4, sourC5]);
     expect(report.verdict).toBe('needs-tuning');
     expect(report.sourUnisonLabels).toEqual(['A4', 'C5']);
   });
@@ -150,16 +159,34 @@ describe('Lesson Practice Plan parser & local URL validation', () => {
     expect(bundle!.assignments[1].checklist.length).toBeGreaterThan(0);
   });
 
-  it('rejects invalid JSON or empty assignments cleanly', () => {
+  it('rejects invalid JSON, handles malformed student entries safely, and deduplicates IDs', () => {
     expect(parsePracticePlanJson('{bad').error).toBeTruthy();
     expect(parsePracticePlanJson('{"assignments":[]}').error).toBeTruthy();
+
+    const malformedStudents = parsePracticePlanJson(
+      JSON.stringify({
+        students: [{}],
+        assignments: [{ id: 'dup-1', studentId: 'missing', pieceTitle: 'Scale Study', sectionLabel: 'C Major', coachingNotes: [], targetTempoPct: 80, checklist: [] }],
+      })
+    );
+    expect(malformedStudents.error).toBeNull();
+    expect(malformedStudents.bundle!.students.length).toBeGreaterThan(0);
+
+    const merged = mergeAssignmentsUnique(
+      malformedStudents.bundle!.assignments,
+      malformedStudents.bundle!.assignments
+    );
+    expect(merged).toHaveLength(2);
+    expect(merged[0].id).not.toBe(merged[1].id);
   });
 
-  it('enforces localhost or HTTPS for optional local analyzer endpoint', () => {
-    expect(isValidLocalAnalyzerUrl('')).toBe(true);
+  it('restricts optional analyzer endpoint to private/local hosts only', () => {
+    expect(isValidLocalAnalyzerUrl('')).toBe(false);
     expect(isValidLocalAnalyzerUrl('http://127.0.0.1:8791/analyze')).toBe(true);
     expect(isValidLocalAnalyzerUrl('http://localhost:8791/analyze')).toBe(true);
-    expect(isValidLocalAnalyzerUrl('https://analyzer.example.local/analyze')).toBe(true);
+    expect(isValidLocalAnalyzerUrl('https://analyzer.local/analyze')).toBe(true);
+    expect(isValidLocalAnalyzerUrl('https://192.168.1.50:8791/analyze')).toBe(true);
+    expect(isValidLocalAnalyzerUrl('https://public-cloud.example.com/analyze')).toBe(false);
     expect(isValidLocalAnalyzerUrl('http://example.com/analyze')).toBe(false);
     expect(isValidLocalAnalyzerUrl('javascript:alert(1)')).toBe(false);
   });

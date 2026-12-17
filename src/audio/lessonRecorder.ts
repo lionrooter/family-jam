@@ -1,4 +1,4 @@
-export type RecorderStatus = 'idle' | 'recording' | 'stopped' | 'error';
+export type RecorderStatus = 'idle' | 'starting' | 'recording' | 'stopped' | 'error';
 
 export interface RecordedAudioClip {
   blob: Blob;
@@ -27,7 +27,10 @@ function pickSupportedMimeType(): { mimeType: string; extension: string } {
     { mimeType: 'audio/ogg;codecs=opus', extension: 'ogg' },
   ];
   for (const c of candidates) {
-    if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(c.mimeType)) {
+    if (
+      typeof MediaRecorder.isTypeSupported === 'function' &&
+      MediaRecorder.isTypeSupported(c.mimeType)
+    ) {
       return c;
     }
   }
@@ -45,30 +48,43 @@ export class LocalLessonRecorder {
   private elapsedTimer: number | null = null;
   private startedAtMs = 0;
   private chosen = { mimeType: '', extension: 'webm' };
+  private status: RecorderStatus = 'idle';
+  private startGeneration = 0;
 
   constructor(callbacks: LessonRecorderCallbacks) {
     this.callbacks = callbacks;
   }
 
+  private setStatus(status: RecorderStatus, message: string): void {
+    this.status = status;
+    this.callbacks.onStatusChange(status, message);
+  }
+
   async start(): Promise<boolean> {
+    if (this.status === 'starting' || this.status === 'recording') return false;
     if (typeof window === 'undefined') return false;
+
     if (!window.isSecureContext) {
-      this.callbacks.onStatusChange(
+      this.setStatus(
         'error',
         'Lesson recording requires HTTPS (or localhost). Open Family Jam over HTTPS to record locally.'
       );
       return false;
     }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      this.callbacks.onStatusChange(
+      this.setStatus(
         'error',
         'This browser does not support MediaRecorder audio capture. Try iPad Safari 16+ or Chromium.'
       );
       return false;
     }
 
+    const gen = ++this.startGeneration;
+    this.setStatus('starting', 'Requesting microphone permission for local recording…');
+
+    let stream: MediaStream;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -77,15 +93,22 @@ export class LocalLessonRecorder {
         video: false,
       });
     } catch (err) {
+      if (gen !== this.startGeneration) return false;
       const name = err instanceof Error ? err.name : '';
       const msg =
         name === 'NotAllowedError' || name === 'PermissionDeniedError'
           ? 'Microphone permission was denied. Allow Microphone access in browser settings and tap Record again.'
           : `Could not access microphone (${err instanceof Error ? err.message : 'unknown error'}).`;
-      this.callbacks.onStatusChange('error', msg);
+      this.setStatus('error', msg);
       return false;
     }
 
+    if (gen !== this.startGeneration) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+
+    this.stream = stream;
     this.chosen = pickSupportedMimeType();
     this.chunks = [];
 
@@ -105,9 +128,14 @@ export class LocalLessonRecorder {
       rec.onstop = () => {
         const mimeType = rec.mimeType || this.chosen.mimeType || 'audio/webm';
         const blob = new Blob(this.chunks, { type: mimeType });
-        const url = URL.createObjectURL(blob);
+        this.chunks = [];
         const durationSec = Math.max(1, Math.round((Date.now() - this.startedAtMs) / 1000));
         this.cleanupStreams();
+        if (gen !== this.startGeneration) {
+          // Disposed while stopping; do not emit or leak an unrevoked URL.
+          return;
+        }
+        const url = URL.createObjectURL(blob);
         this.callbacks.onClipReady({
           blob,
           url,
@@ -116,9 +144,9 @@ export class LocalLessonRecorder {
           durationSec,
           createdAt: new Date().toISOString(),
         });
-        this.callbacks.onStatusChange(
+        this.setStatus(
           'stopped',
-          'Recording saved locally in browser memory. Download audio & markers or send to your local analyzer.'
+          'Recording saved locally on this device. Download audio & markers or send to your local analyzer.'
         );
       };
 
@@ -130,12 +158,19 @@ export class LocalLessonRecorder {
         };
       }
 
-      // Live level meter
+      // Live level meter (explicitly resume AudioContext for iPad Safari)
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
         this.ctx = new AudioCtx();
+        if (this.ctx.state !== 'running') {
+          await this.ctx.resume().catch(() => undefined);
+        }
+        if (gen !== this.startGeneration || !this.stream || !this.ctx) {
+          this.cleanupStreams();
+          return false;
+        }
         const src = this.ctx.createMediaStreamSource(this.stream);
         this.analyser = this.ctx.createAnalyser();
         this.analyser.fftSize = 512;
@@ -158,14 +193,15 @@ export class LocalLessonRecorder {
       }, 500);
 
       rec.start(1000);
-      this.callbacks.onStatusChange(
+      this.setStatus(
         'recording',
-        'Recording locally on this device — tap "Next Student Turn" when students switch seats.'
+        'Recording locally on this device — tap "Student 2" when students switch seats.'
       );
       return true;
     } catch (err) {
+      this.chunks = [];
       this.cleanupStreams();
-      this.callbacks.onStatusChange(
+      this.setStatus(
         'error',
         `Recorder failed to start (${err instanceof Error ? err.message : 'unknown error'}).`
       );
@@ -177,9 +213,27 @@ export class LocalLessonRecorder {
     if (this.recorder && this.recorder.state === 'recording') {
       this.recorder.stop();
     } else {
+      this.startGeneration++;
+      this.chunks = [];
       this.cleanupStreams();
-      this.callbacks.onStatusChange('idle', 'Recorder ready.');
+      this.setStatus('idle', 'Recorder ready.');
     }
+  }
+
+  dispose(): void {
+    this.startGeneration++;
+    if (this.recorder && this.recorder.state === 'recording') {
+      try {
+        this.recorder.onstop = null;
+        this.recorder.ondataavailable = null;
+        this.recorder.stop();
+      } catch {
+        // Ignore stop errors during teardown
+      }
+    }
+    this.chunks = [];
+    this.cleanupStreams();
+    this.status = 'idle';
   }
 
   private cleanupStreams(): void {

@@ -25,7 +25,10 @@ interface PianoTuningCheckProps {
   onPlayReferenceTone: (midi: number) => void;
 }
 
-const TARGET_FRAMES_PER_KEY = 10;
+// 16 consecutive sustain frames (~0.8-1.2s of steady ring after trimming 2 hammer-attack frames)
+const TARGET_FRAMES_PER_KEY = 16;
+const MAX_FRAME_GAP_MS = 380;
+const CAPTURE_WINDOW_CENTS = 60;
 
 export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
   pitch,
@@ -38,56 +41,98 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
   const [rawCaptures, setRawCaptures] = useState<Record<number, PitchReading[]>>({});
   const [liveBuffer, setLiveBuffer] = useState<PitchReading[]>([]);
   const [copiedReport, setCopiedReport] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const [showReportFallback, setShowReportFallback] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
 
   const liveBufferRef = useRef<PitchReading[]>([]);
+  const lastProcessedTsRef = useRef<number>(0);
+  const activeKeyIndexRef = useRef(activeKeyIndex);
+  const rawCapturesRef = useRef(rawCaptures);
+
+  useEffect(() => {
+    activeKeyIndexRef.current = activeKeyIndex;
+  }, [activeKeyIndex]);
+
+  useEffect(() => {
+    rawCapturesRef.current = rawCaptures;
+  }, [rawCaptures]);
+
   const activeKey = PIANO_CHECK_SWEEP[activeKeyIndex] ?? PIANO_CHECK_SWEEP[0];
 
-  // Collect sustain frames when incoming pitch matches the active prompted piano key (±85 cents catches badly flat pianos)
+  // Collect consecutive sustain frames keyed strictly by monotonic pitch.timestamp
   useEffect(() => {
-    if (!pitch || !activeKey) return;
-    const centsFromTarget = computeCentsOff(pitch.frequency, activeKey.midi);
-    if (Math.abs(centsFromTarget) > 85 || pitch.clarity < 0.8) {
+    if (!pitch) return;
+    if (pitch.timestamp === lastProcessedTsRef.current) return;
+    lastProcessedTsRef.current = pitch.timestamp;
+
+    const currentKey = PIANO_CHECK_SWEEP[activeKeyIndexRef.current] ?? PIANO_CHECK_SWEEP[0];
+    if (!currentKey) return;
+
+    const centsFromTarget = computeCentsOff(pitch.frequency, currentKey.midi);
+    if (Math.abs(centsFromTarget) > CAPTURE_WINDOW_CENTS || pitch.clarity < 0.8) {
+      if (liveBufferRef.current.length > 0) {
+        liveBufferRef.current = [];
+        setLiveBuffer([]);
+      }
       return;
     }
 
-    const next = [...liveBufferRef.current, pitch];
+    const prevFrame = liveBufferRef.current[liveBufferRef.current.length - 1];
+    const gapExceeded = prevFrame && pitch.timestamp - prevFrame.timestamp > MAX_FRAME_GAP_MS;
+    const base = gapExceeded ? [] : liveBufferRef.current;
+    const next = [...base, pitch];
+
     if (next.length >= TARGET_FRAMES_PER_KEY) {
       const captured = next.slice(0, TARGET_FRAMES_PER_KEY);
       liveBufferRef.current = [];
       setLiveBuffer([]);
-      setRawCaptures((prev) => ({
-        ...prev,
-        [activeKey.midi]: captured,
-      }));
-      // Advance to the next unmeasured key if one exists
-      setActiveKeyIndex((curr) => {
-        for (let offset = 1; offset < PIANO_CHECK_SWEEP.length; offset++) {
-          const candidateIdx = (curr + offset) % PIANO_CHECK_SWEEP.length;
-          const candidateMidi = PIANO_CHECK_SWEEP[candidateIdx].midi;
-          if (!rawCaptures[candidateMidi] && candidateMidi !== activeKey.midi) {
-            return candidateIdx;
-          }
+
+      const updatedCaptures = {
+        ...rawCapturesRef.current,
+        [currentKey.midi]: captured,
+      };
+      rawCapturesRef.current = updatedCaptures;
+      setRawCaptures(updatedCaptures);
+
+      let nextIdx = activeKeyIndexRef.current;
+      for (let offset = 1; offset < PIANO_CHECK_SWEEP.length; offset++) {
+        const candidateIdx = (activeKeyIndexRef.current + offset) % PIANO_CHECK_SWEEP.length;
+        const candidateMidi = PIANO_CHECK_SWEEP[candidateIdx].midi;
+        if (!updatedCaptures[candidateMidi]) {
+          nextIdx = candidateIdx;
+          break;
         }
-        return curr;
-      });
+      }
+      activeKeyIndexRef.current = nextIdx;
+      setActiveKeyIndex(nextIdx);
+      const nextKey = PIANO_CHECK_SWEEP[nextIdx];
+      setAnnouncement(
+        nextIdx !== activeKeyIndex
+          ? `Captured ${currentKey.label}. Next key: ${nextKey.label}.`
+          : `Captured ${currentKey.label}. All 9 sweep keys measured.`
+      );
     } else {
       liveBufferRef.current = next;
       setLiveBuffer(next);
     }
-  }, [pitch, activeKey, rawCaptures]);
+  }, [pitch, activeKeyIndex]);
 
-  // Reset live capture buffer whenever user manually switches keys
   const selectKey = (idx: number) => {
     liveBufferRef.current = [];
     setLiveBuffer([]);
+    activeKeyIndexRef.current = idx;
     setActiveKeyIndex(idx);
   };
 
   const resetAll = () => {
     liveBufferRef.current = [];
     setLiveBuffer([]);
+    rawCapturesRef.current = {};
     setRawCaptures({});
+    activeKeyIndexRef.current = 0;
     setActiveKeyIndex(0);
+    setAnnouncement('Piano health check reset.');
   };
 
   const measurements: PianoKeyMeasurement[] = useMemo(() => {
@@ -102,14 +147,23 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
   }, [rawCaptures, useRailsback]);
 
   const report = useMemo(() => evaluatePianoHealth(measurements), [measurements]);
+  const reportText = useMemo(
+    () => formatTechnicianReport(report, useRailsback),
+    [report, useRailsback]
+  );
 
   const copyReport = async () => {
+    setCopyError(null);
     try {
-      await navigator.clipboard.writeText(formatTechnicianReport(report, useRailsback));
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable in this browser');
+      }
+      await navigator.clipboard.writeText(reportText);
       setCopiedReport(true);
-      window.setTimeout(() => setCopiedReport(false), 2000);
+      window.setTimeout(() => setCopiedReport(false), 2500);
     } catch {
-      // Clipboard may be unavailable in headless contexts
+      setCopyError('Could not copy automatically — select and copy the report text below.');
+      setShowReportFallback(true);
     }
   };
 
@@ -117,6 +171,10 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
 
   return (
     <div className="space-y-4" data-testid="piano-tuning-check">
+      <div className="sr-only" aria-live="polite">
+        {announcement}
+      </div>
+
       {/* Guided Key Capture Panel */}
       <section className="rounded-3xl border border-slate-800 bg-gradient-to-b from-slate-900 to-slate-950 p-4 shadow-xl sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -169,8 +227,8 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
               <p className="mt-0.5 text-xs text-slate-300">
                 {isMicListening
                   ? liveBuffer.length > 0
-                    ? `Measuring sustain & unison stability… (${liveBuffer.length}/${TARGET_FRAMES_PER_KEY})`
-                    : 'Listening for a steady acoustic sustain (hammer transient is trimmed automatically).'
+                    ? `Measuring steady sustain & unison wobble… (${liveBuffer.length}/${TARGET_FRAMES_PER_KEY})`
+                    : 'Listening for steady acoustic sustain (±60¢ window, hammer attack trimmed automatically).'
                   : 'Enable Microphone above to capture live acoustic piano notes.'}
               </p>
               <div className="mt-2 h-2 w-56 max-w-full overflow-hidden rounded-full bg-slate-900">
@@ -223,9 +281,10 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
               <button
                 key={key.midi}
                 type="button"
+                aria-pressed={selected}
                 data-testid={`piano-sweep-key-${key.label}`}
                 onClick={() => selectKey(idx)}
-                className={`flex min-h-[68px] flex-col items-center justify-center rounded-xl border p-2 text-center ${statusRing}`}
+                className={`flex min-h-[68px] flex-col items-center justify-center rounded-xl border p-2 text-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 ${statusRing}`}
               >
                 <span className="text-[10px] font-bold uppercase opacity-75">{key.register}</span>
                 <span className="text-base font-black">{key.label}</span>
@@ -245,8 +304,8 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
       >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="flex items-start gap-3">
-            {report.keysMeasured === 0 ? (
-              <Wrench className="mt-0.5 h-6 w-6 shrink-0 text-slate-400" />
+            {report.verdict === 'preliminary' ? (
+              <Wrench className="mt-0.5 h-6 w-6 shrink-0 text-sky-400" />
             ) : report.verdict === 'in-tune' ? (
               <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-400" />
             ) : (
@@ -257,19 +316,28 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
               />
             )}
             <div>
-              <div
-                className={`text-lg font-black ${
-                  report.keysMeasured === 0
-                    ? 'text-slate-200'
-                    : report.verdict === 'in-tune'
-                    ? 'text-emerald-300'
-                    : report.verdict === 'minor-drift'
-                    ? 'text-amber-300'
-                    : 'text-rose-300'
-                }`}
-                data-testid="piano-health-headline"
-              >
-                {report.headline}
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`text-lg font-black ${
+                    report.verdict === 'preliminary'
+                      ? 'text-sky-200'
+                      : report.verdict === 'in-tune'
+                      ? 'text-emerald-300'
+                      : report.verdict === 'minor-drift'
+                      ? 'text-amber-300'
+                      : 'text-rose-300'
+                  }`}
+                  data-testid="piano-health-headline"
+                >
+                  {report.headline}
+                </span>
+                {report.keysMeasured > 0 && (
+                  <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold text-slate-300">
+                    {report.isCompleteSweep
+                      ? 'Complete 9/9 Sweep'
+                      : `${report.keysMeasured} of ${report.totalSweepKeys} · Preliminary`}
+                  </span>
+                )}
               </div>
               <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
                 {report.recommendation}
@@ -278,17 +346,50 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
           </div>
 
           {report.keysMeasured > 0 && (
-            <button
-              type="button"
-              onClick={() => void copyReport()}
-              data-testid="copy-tuner-report-btn"
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-100 hover:bg-slate-700"
-            >
-              {copiedReport ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}
-              {copiedReport ? 'Copied Report' : 'Copy Technician Report'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void copyReport()}
+                data-testid="copy-tuner-report-btn"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-100 hover:bg-slate-700"
+              >
+                {copiedReport ? (
+                  <Check className="h-4 w-4 text-emerald-300" />
+                ) : (
+                  <Copy className="h-4 w-4" />
+                )}
+                {copiedReport
+                  ? 'Copied Report'
+                  : report.isCompleteSweep
+                  ? 'Copy Technician Report'
+                  : 'Copy Partial Report'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowReportFallback((v) => !v)}
+                className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                {showReportFallback ? 'Hide Text' : 'View Text'}
+              </button>
+            </div>
           )}
         </div>
+
+        {copyError && (
+          <p className="mt-2 text-xs font-bold text-amber-300" role="alert">
+            {copyError}
+          </p>
+        )}
+
+        {showReportFallback && report.keysMeasured > 0 && (
+          <textarea
+            readOnly
+            rows={8}
+            value={reportText}
+            aria-label="Selectable technician report text"
+            className="mt-3 w-full rounded-xl border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-slate-200"
+          />
+        )}
 
         {report.keysMeasured > 0 && (
           <>
@@ -296,7 +397,7 @@ export const PianoTuningCheck: React.FC<PianoTuningCheckProps> = ({
               <div className="rounded-xl bg-slate-950/80 p-3">
                 <div className="text-[11px] font-bold text-slate-400">Keys Measured</div>
                 <div className="text-xl font-black text-white">
-                  {report.keysMeasured}/{PIANO_CHECK_SWEEP.length}
+                  {report.keysMeasured}/{report.totalSweepKeys}
                 </div>
               </div>
               <div className="rounded-xl bg-slate-950/80 p-3">

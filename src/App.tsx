@@ -67,11 +67,18 @@ import { ControllerView } from './components/ControllerView';
 import { LessonsView } from './components/LessonsView';
 import { SongbookDrawer } from './components/SongbookDrawer';
 import {
+  formatTimestamp,
   loadLessonWorkspace,
   saveLessonWorkspace,
+  type LessonMarker,
   type LessonWorkspaceState,
   type PracticeAssignment,
 } from './engine/practicePlan';
+import {
+  LocalLessonRecorder,
+  type RecordedAudioClip,
+  type RecorderStatus,
+} from './audio/lessonRecorder';
 
 const COMPUTER_KEY_TO_MIDI: Record<string, number> = {
   z: 48, // C3
@@ -158,6 +165,22 @@ export const App: React.FC = () => {
     loadLessonWorkspace()
   );
   const [activeAssignment, setActiveAssignment] = useState<PracticeAssignment | null>(null);
+  const [savedTempoBeforeAssignment, setSavedTempoBeforeAssignment] = useState<number | null>(null);
+
+  // Persistent lesson recorder state hosted at App level so tab switches never drop recordings
+  const [recorderStatus, setRecorderStatus] = useState<RecorderStatus>('idle');
+  const [recorderMessage, setRecorderMessage] = useState(
+    'Recorded locally — audio stays on this device unless you download or explicitly send to your own private analyzer.'
+  );
+  const [recorderLevel, setRecorderLevel] = useState(0);
+  const [recorderElapsedSec, setRecorderElapsedSec] = useState(0);
+  const [recordingStudentId, setRecordingStudentId] = useState(
+    () => loadLessonWorkspace().students[0]?.id ?? 'student-1'
+  );
+  const [lessonMarkers, setLessonMarkers] = useState<LessonMarker[]>([]);
+  const [recordedClip, setRecordedClip] = useState<RecordedAudioClip | null>(null);
+  const lessonRecorderRef = useRef<LocalLessonRecorder | null>(null);
+  const recordedClipUrlRef = useRef<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentBeat, setCurrentBeat] = useState(0);
@@ -748,6 +771,107 @@ export const App: React.FC = () => {
     setPitch(null);
   }, []);
 
+  // Persistent LocalLessonRecorder lifecycle at App level
+  useEffect(() => {
+    const rec = new LocalLessonRecorder({
+      onStatusChange: (status, msg) => {
+        setRecorderStatus(status);
+        setRecorderMessage(msg);
+      },
+      onLevel: setRecorderLevel,
+      onElapsed: setRecorderElapsedSec,
+      onClipReady: (nextClip) => {
+        if (recordedClipUrlRef.current) {
+          URL.revokeObjectURL(recordedClipUrlRef.current);
+        }
+        recordedClipUrlRef.current = nextClip.url;
+        setRecordedClip(nextClip);
+      },
+    });
+    lessonRecorderRef.current = rec;
+    return () => {
+      rec.dispose();
+      lessonRecorderRef.current = null;
+      if (recordedClipUrlRef.current) {
+        URL.revokeObjectURL(recordedClipUrlRef.current);
+        recordedClipUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Warn before closing/reloading page while actively recording or holding an unsaved audio clip
+  useEffect(() => {
+    if (recorderStatus !== 'recording' && !recordedClip) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [recorderStatus, recordedClip]);
+
+  const startLessonRecording = useCallback(() => {
+    // Release pitch mic before opening MediaRecorder so iPad Safari never contends for audio input
+    if (micRef.current) {
+      micRef.current.stop();
+      setPitch(null);
+    }
+    const activeStu =
+      lessonWorkspace.students.find((s) => s.id === recordingStudentId) ??
+      lessonWorkspace.students[0];
+    setLessonMarkers((prev) => [
+      {
+        id: `m-start-${Date.now()}`,
+        timestampSec: 0,
+        type: 'student-turn',
+        studentId: activeStu.id,
+        text: `${activeStu.label} starts lesson`,
+      },
+      ...prev,
+    ]);
+    void lessonRecorderRef.current?.start();
+  }, [lessonWorkspace.students, recordingStudentId]);
+
+  const stopLessonRecording = useCallback(() => {
+    lessonRecorderRef.current?.stop();
+  }, []);
+
+  const switchRecordingStudent = useCallback(
+    (studentId: string) => {
+      setRecordingStudentId(studentId);
+      if (recorderStatus === 'recording') {
+        const target = lessonWorkspace.students.find((s) => s.id === studentId);
+        setLessonMarkers((prev) => [
+          ...prev,
+          {
+            id: `m-turn-${Date.now()}`,
+            timestampSec: recorderElapsedSec,
+            type: 'student-turn',
+            studentId,
+            text: `Switched to ${target?.label ?? studentId}`,
+          },
+        ]);
+      }
+    },
+    [lessonWorkspace.students, recorderElapsedSec, recorderStatus]
+  );
+
+  const stampLessonMarker = useCallback(
+    (noteText: string) => {
+      setLessonMarkers((prev) => [
+        ...prev,
+        {
+          id: `m-note-${Date.now()}`,
+          timestampSec: recorderElapsedSec,
+          type: 'section-note',
+          studentId: recordingStudentId,
+          text: noteText,
+        },
+      ]);
+    },
+    [recorderElapsedSec, recordingStudentId]
+  );
+
   useEffect(() => {
     if (mode === 'lessons' && micState.status === 'listening') {
       stopMic();
@@ -866,6 +990,9 @@ export const App: React.FC = () => {
 
   const handleLaunchAssignmentPractice = useCallback(
     (assignment: PracticeAssignment) => {
+      if (savedTempoBeforeAssignment === null) {
+        setSavedTempoBeforeAssignment(settingsRef.current.tempoMultiplier);
+      }
       setActiveAssignment(assignment);
       updateSettings({
         tempoMultiplier: Math.max(0.5, Math.min(1.25, assignment.targetTempoPct / 100)),
@@ -875,8 +1002,16 @@ export const App: React.FC = () => {
       }
       setMode('practice');
     },
-    [handleSelectSong, updateSettings]
+    [handleSelectSong, savedTempoBeforeAssignment, updateSettings]
   );
+
+  const handleClearAssignment = useCallback(() => {
+    setActiveAssignment(null);
+    if (savedTempoBeforeAssignment !== null) {
+      updateSettings({ tempoMultiplier: savedTempoBeforeAssignment });
+      setSavedTempoBeforeAssignment(null);
+    }
+  }, [savedTempoBeforeAssignment, updateSettings]);
 
   const togglePlay = useCallback(() => {
     void ensureAudioUnlocked();
@@ -1059,7 +1194,7 @@ export const App: React.FC = () => {
                     data-testid={`nav-mode-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setMode(item.id)}
-                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 lg:px-3 ${
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 lg:px-3 ${
                       active
                         ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1074,12 +1209,24 @@ export const App: React.FC = () => {
 
             {/* Hardware & Audio Status Cluster (all >=44px touch targets) */}
             <div className="flex items-center gap-1.5">
+              {recorderStatus === 'recording' && mode !== 'lessons' && (
+                <button
+                  type="button"
+                  onClick={() => setMode('lessons')}
+                  data-testid="header-rec-pill"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-black text-white shadow"
+                >
+                  <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                  <span>REC {formatTimestamp(recorderElapsedSec)}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => void ensureAudioUnlocked()}
                 data-testid="audio-unlock-btn"
                 title={audioUnlocked ? 'Web Audio engine unlocked' : 'Tap to unlock iPad/browser audio'}
-                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
                   audioUnlocked
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                     : 'border-amber-400/60 bg-amber-400/15 text-amber-200'
@@ -1091,11 +1238,15 @@ export const App: React.FC = () => {
 
               <button
                 type="button"
-                disabled={isMicStarting}
+                disabled={isMicStarting || recorderStatus === 'recording' || mode === 'lessons'}
                 onClick={isMicActive ? stopMic : () => void startMic()}
                 data-testid="header-mic-btn"
-                title={micState.message}
-                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-60 ${
+                title={
+                  recorderStatus === 'recording'
+                    ? 'Pitch mic disabled while Lesson Recorder is active'
+                    : micState.message
+                }
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-50 ${
                   isMicActive
                     ? 'border-rose-400 bg-rose-500/20 text-rose-200'
                     : hasMicError
@@ -1154,7 +1305,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void startMic()}
-                className="min-h-[40px] rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-black text-slate-950 hover:bg-amber-300"
+                className="min-h-[44px] rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 hover:bg-amber-300"
               >
                 Retry Mic
               </button>
@@ -1162,7 +1313,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => setDismissedMicAlert(true)}
                 aria-label="Dismiss microphone alert"
-                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-slate-900/70 text-amber-200 hover:bg-slate-800"
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-900/70 text-amber-200 hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1232,7 +1383,7 @@ export const App: React.FC = () => {
             settings={settings}
             progress={progress}
             activeAssignment={activeAssignment}
-            onClearAssignment={() => setActiveAssignment(null)}
+            onClearAssignment={handleClearAssignment}
             onTogglePlay={togglePlay}
             onRestart={() => {
               const sec = song.sections.find((s) => s.id === loopSectionId);
@@ -1263,6 +1414,19 @@ export const App: React.FC = () => {
           <LessonsView
             songs={SONGS}
             workspace={lessonWorkspace}
+            recorder={{
+              status: recorderStatus,
+              message: recorderMessage,
+              inputLevel: recorderLevel,
+              elapsedSec: recorderElapsedSec,
+              recordingStudentId,
+              markers: lessonMarkers,
+              clip: recordedClip,
+              onStartRecording: startLessonRecording,
+              onStopRecording: stopLessonRecording,
+              onSwitchRecordingStudent: switchRecordingStudent,
+              onStampMarker: stampLessonMarker,
+            }}
             onUpdateWorkspace={updateLessonWorkspace}
             onLaunchPractice={handleLaunchAssignmentPractice}
           />

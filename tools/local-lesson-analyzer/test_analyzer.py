@@ -45,6 +45,22 @@ class TestLocalLessonAnalyzer(unittest.TestCase):
         self.assertEqual(len(grouped["student-1"]), 1)
         self.assertEqual(len(grouped["student-2"]), 2)
 
+    def test_single_start_marker_is_respected(self) -> None:
+        students = [
+            {"id": "student-1", "label": "Student 1"},
+            {"id": "student-2", "label": "Student 2"},
+        ]
+        markers = [
+            {"timestampSec": 0, "type": "student-turn", "studentId": "student-2", "text": "Start on Student 2"},
+        ]
+        segments = [
+            {"start": 10.0, "end": 18.0, "text": "Practice bars 1 to 4 slowly."},
+            {"start": 400.0, "end": 410.0, "text": "Keep steady tempo on measure 8."},
+        ]
+        grouped = analyzer.detect_student_turns(segments, students=students, markers=markers)
+        self.assertEqual(len(grouped["student-1"]), 0)
+        self.assertEqual(len(grouped["student-2"]), 2)
+
     def test_fallback_extractor_emits_valid_assignment(self) -> None:
         student = {"id": "student-1", "label": "Student 1"}
         segments = [
