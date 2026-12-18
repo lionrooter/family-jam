@@ -50,6 +50,7 @@ export class LocalLessonRecorder {
   private chosen = { mimeType: '', extension: 'webm' };
   private status: RecorderStatus = 'idle';
   private startGeneration = 0;
+  private ownsStream = true;
 
   constructor(callbacks: LessonRecorderCallbacks) {
     this.callbacks = callbacks;
@@ -60,7 +61,7 @@ export class LocalLessonRecorder {
     this.callbacks.onStatusChange(status, message);
   }
 
-  async start(): Promise<boolean> {
+  async start(existingStream?: MediaStream | null): Promise<boolean> {
     if (this.status === 'starting' || this.status === 'recording') return false;
     if (typeof window === 'undefined') return false;
 
@@ -71,7 +72,7 @@ export class LocalLessonRecorder {
       );
       return false;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (typeof MediaRecorder === 'undefined') {
       this.setStatus(
         'error',
         'This browser does not support MediaRecorder audio capture. Try iPad Safari 16+ or Chromium.'
@@ -80,31 +81,46 @@ export class LocalLessonRecorder {
     }
 
     const gen = ++this.startGeneration;
-    this.setStatus('starting', 'Requesting microphone permission for local recording…');
-
     let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-    } catch (err) {
-      if (gen !== this.startGeneration) return false;
-      const name = err instanceof Error ? err.name : '';
-      const msg =
-        name === 'NotAllowedError' || name === 'PermissionDeniedError'
-          ? 'Microphone permission was denied. Allow Microphone access in browser settings and tap Record again.'
-          : `Could not access microphone (${err instanceof Error ? err.message : 'unknown error'}).`;
-      this.setStatus('error', msg);
-      return false;
+
+    if (existingStream && existingStream.active) {
+      stream = existingStream;
+      this.ownsStream = false;
+    } else {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        this.setStatus(
+          'error',
+          'This browser does not expose getUserMedia microphone access. Try iPad Safari 16+ or Chromium.'
+        );
+        return false;
+      }
+      this.ownsStream = true;
+      this.setStatus('starting', 'Requesting microphone permission for local recording…');
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+      } catch (err) {
+        if (gen !== this.startGeneration) return false;
+        const name = err instanceof Error ? err.name : '';
+        const msg =
+          name === 'NotAllowedError' || name === 'PermissionDeniedError'
+            ? 'Microphone permission was denied. Allow Microphone access in browser settings and tap Record again.'
+            : `Could not access microphone (${err instanceof Error ? err.message : 'unknown error'}).`;
+        this.setStatus('error', msg);
+        return false;
+      }
     }
 
     if (gen !== this.startGeneration) {
-      stream.getTracks().forEach((t) => t.stop());
+      if (this.ownsStream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
       return false;
     }
 
@@ -150,12 +166,14 @@ export class LocalLessonRecorder {
         );
       };
 
-      for (const track of this.stream.getAudioTracks()) {
-        track.onended = () => {
-          if (this.recorder && this.recorder.state === 'recording') {
-            this.recorder.stop();
-          }
-        };
+      if (this.ownsStream) {
+        for (const track of this.stream.getAudioTracks()) {
+          track.onended = () => {
+            if (this.recorder && this.recorder.state === 'recording') {
+              this.recorder.stop();
+            }
+          };
+        }
       }
 
       // Live level meter (explicitly resume AudioContext for iPad Safari)
@@ -246,12 +264,15 @@ export class LocalLessonRecorder {
       this.elapsedTimer = null;
     }
     if (this.stream) {
-      this.stream.getTracks().forEach((t) => {
-        t.onended = null;
-        t.stop();
-      });
+      if (this.ownsStream) {
+        this.stream.getTracks().forEach((t) => {
+          t.onended = null;
+          t.stop();
+        });
+      }
       this.stream = null;
     }
+    this.ownsStream = true;
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

@@ -80,6 +80,10 @@ export class MicrophonePitchInput {
     }
   }
 
+  getStream(): MediaStream | null {
+    return this.stream;
+  }
+
   async resumeIfNeeded(): Promise<void> {
     if (!this.ctx || this.status !== 'listening') return;
     if (this.ctx.state !== 'running') {

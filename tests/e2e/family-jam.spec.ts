@@ -270,6 +270,33 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await page.getByTestId('nav-mode-lessons').click();
     await expect(page.getByTestId('lesson-markers-list')).toContainText('Bars 1-4 smooth fingering');
 
+    // Live Melody Finder & Practice Coach: play transposed Ode to Joy (D Major: F#4 F#4 G4 A4 A4 G4 F#4 E4)
+    const clearBtn = page.getByTestId('coach-clear-btn');
+    if (await clearBtn.isVisible()) {
+      await clearBtn.click();
+    }
+    await page.evaluate(async () => {
+      const w = window as unknown as { __familyJamTest?: { triggerMidiNote: (m: number) => void } };
+      const transposedOdeToJoy = [66, 66, 67, 69, 69, 67, 66, 64];
+      for (const midi of transposedOdeToJoy) {
+        w.__familyJamTest?.triggerMidiNote(midi);
+        await new Promise((r) => setTimeout(r, 45));
+      }
+    });
+    await expect(page.getByTestId('coach-melody-match')).toContainText('Ode to Joy');
+    await expect(page.getByTestId('coach-next-notes')).toContainText('D4 → D4 → E4 → F#4');
+    await page.getByTestId('coach-save-assignment-btn').click();
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, '11-ipad-1180x820-melody-coach.png'),
+      fullPage: false,
+    });
+
+    // 1-Tap Open Guided Lesson jumps to Learn mode with Ode to Joy loaded
+    await page.getByTestId('coach-open-song-btn').click();
+    await expect(page.getByTestId('learn-view')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ode to Joy' })).toBeVisible();
+
     expect(consoleErrors).toEqual([]);
     await context.close();
   });
