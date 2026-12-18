@@ -50,9 +50,15 @@ export class LocalLessonRecorder {
   private chosen = { mimeType: '', extension: 'webm' };
   private status: RecorderStatus = 'idle';
   private startGeneration = 0;
+  private ownsStream = true;
+  private streamCleanups: Array<() => void> = [];
 
   constructor(callbacks: LessonRecorderCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  getStatus(): RecorderStatus {
+    return this.status;
   }
 
   private setStatus(status: RecorderStatus, message: string): void {
@@ -60,7 +66,7 @@ export class LocalLessonRecorder {
     this.callbacks.onStatusChange(status, message);
   }
 
-  async start(): Promise<boolean> {
+  async start(existingStream?: MediaStream | null): Promise<boolean> {
     if (this.status === 'starting' || this.status === 'recording') return false;
     if (typeof window === 'undefined') return false;
 
@@ -71,7 +77,7 @@ export class LocalLessonRecorder {
       );
       return false;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (typeof MediaRecorder === 'undefined') {
       this.setStatus(
         'error',
         'This browser does not support MediaRecorder audio capture. Try iPad Safari 16+ or Chromium.'
@@ -80,31 +86,48 @@ export class LocalLessonRecorder {
     }
 
     const gen = ++this.startGeneration;
-    this.setStatus('starting', 'Requesting microphone permission for local recording…');
-
     let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-    } catch (err) {
-      if (gen !== this.startGeneration) return false;
-      const name = err instanceof Error ? err.name : '';
-      const msg =
-        name === 'NotAllowedError' || name === 'PermissionDeniedError'
-          ? 'Microphone permission was denied. Allow Microphone access in browser settings and tap Record again.'
-          : `Could not access microphone (${err instanceof Error ? err.message : 'unknown error'}).`;
-      this.setStatus('error', msg);
-      return false;
+
+    // Transition immediately to 'starting' on BOTH paths so concurrent calls cannot race.
+    if (existingStream && existingStream.active && existingStream.getAudioTracks().some((t) => t.readyState === 'live')) {
+      stream = existingStream;
+      this.ownsStream = false;
+      this.setStatus('starting', 'Starting local recording on active microphone…');
+    } else {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        this.setStatus(
+          'error',
+          'This browser does not expose getUserMedia microphone access. Try iPad Safari 16+ or Chromium.'
+        );
+        return false;
+      }
+      this.ownsStream = true;
+      this.setStatus('starting', 'Requesting microphone permission for local recording…');
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+      } catch (err) {
+        if (gen !== this.startGeneration) return false;
+        const name = err instanceof Error ? err.name : '';
+        const msg =
+          name === 'NotAllowedError' || name === 'PermissionDeniedError'
+            ? 'Microphone permission was denied. Allow Microphone access in browser settings and tap Record again.'
+            : `Could not access microphone (${err instanceof Error ? err.message : 'unknown error'}).`;
+        this.setStatus('error', msg);
+        return false;
+      }
     }
 
     if (gen !== this.startGeneration) {
-      stream.getTracks().forEach((t) => t.stop());
+      if (this.ownsStream) {
+        stream.getTracks().forEach((t) => t.stop());
+      }
       return false;
     }
 
@@ -146,26 +169,45 @@ export class LocalLessonRecorder {
         });
         this.setStatus(
           'stopped',
-          'Recording saved locally on this device. Download audio & markers or send to your local analyzer.'
+          'Recording finished on this device. Review below, download, or send to your local analyzer.'
         );
       };
 
+      // Always monitor track-end & stream-inactive (even on borrowed streams) so stopping the mic
+      // or an OS interruption never leaves the recorder silently recording dead air.
+      const onExternalTrackEnd = () => {
+        if (this.recorder && this.recorder.state === 'recording') {
+          this.recorder.stop();
+        }
+      };
       for (const track of this.stream.getAudioTracks()) {
-        track.onended = () => {
-          if (this.recorder && this.recorder.state === 'recording') {
-            this.recorder.stop();
-          }
-        };
+        track.addEventListener('ended', onExternalTrackEnd);
+        this.streamCleanups.push(() => track.removeEventListener('ended', onExternalTrackEnd));
+      }
+      if (typeof this.stream.addEventListener === 'function') {
+        this.stream.addEventListener('inactive', onExternalTrackEnd);
+        this.streamCleanups.push(() =>
+          this.stream?.removeEventListener('inactive', onExternalTrackEnd)
+        );
       }
 
-      // Live level meter (explicitly resume AudioContext for iPad Safari)
+      // Live level meter (best-effort AudioContext; never block MediaRecorder startup if Safari suspends non-gesture resume)
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
-        if (this.ctx.state !== 'running') {
-          await this.ctx.resume().catch(() => undefined);
+        if (this.ctx) {
+          void this.ctx.close().catch(() => undefined);
+          this.ctx = null;
+        }
+        const meterCtx = new AudioCtx();
+        this.ctx = meterCtx;
+        if (meterCtx.state !== 'running') {
+          // Non-blocking resume with short timeout guard so auto-start without tap never hangs on iOS Safari
+          void Promise.race([
+            meterCtx.resume().catch(() => undefined),
+            new Promise((r) => window.setTimeout(r, 250)),
+          ]);
         }
         if (gen !== this.startGeneration || !this.stream || !this.ctx) {
           this.cleanupStreams();
@@ -212,7 +254,7 @@ export class LocalLessonRecorder {
   stop(): void {
     if (this.recorder && this.recorder.state === 'recording') {
       this.recorder.stop();
-    } else {
+    } else if (this.status === 'starting') {
       this.startGeneration++;
       this.chunks = [];
       this.cleanupStreams();
@@ -245,15 +287,23 @@ export class LocalLessonRecorder {
       window.clearInterval(this.elapsedTimer);
       this.elapsedTimer = null;
     }
+    for (const detach of this.streamCleanups) {
+      try {
+        detach();
+      } catch {
+        // Ignore listener removal errors
+      }
+    }
+    this.streamCleanups = [];
     if (this.stream) {
-      this.stream.getTracks().forEach((t) => {
-        t.onended = null;
-        t.stop();
-      });
+      if (this.ownsStream) {
+        this.stream.getTracks().forEach((t) => t.stop());
+      }
       this.stream = null;
     }
+    this.ownsStream = true;
     if (this.ctx) {
-      void this.ctx.close();
+      void this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
     this.analyser = null;

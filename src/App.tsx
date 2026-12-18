@@ -79,6 +79,21 @@ import {
   type RecordedAudioClip,
   type RecorderStatus,
 } from './audio/lessonRecorder';
+import {
+  AutoRecordStateMachine,
+  type AutoRecordState,
+} from './audio/autoRecordEngine';
+import {
+  analyzePracticeNotes,
+  buildAssignmentFromCoach,
+  type PlayedNoteEvent,
+} from './engine/melodyCoach';
+import {
+  deleteSessionFromArchive,
+  loadSavedSessions,
+  saveSessionToArchive,
+  type SavedPracticeSession,
+} from './state/sessionArchive';
 
 const COMPUTER_KEY_TO_MIDI: Record<string, number> = {
   z: 48, // C3
@@ -179,8 +194,26 @@ export const App: React.FC = () => {
   );
   const [lessonMarkers, setLessonMarkers] = useState<LessonMarker[]>([]);
   const [recordedClip, setRecordedClip] = useState<RecordedAudioClip | null>(null);
+  const [autoRecordState, setAutoRecordState] = useState<AutoRecordState>('disarmed');
+  const [autoRecordSilenceSec, setAutoRecordSilenceSec] = useState<number | null>(null);
+  const [recentPlayedNotes, setRecentPlayedNotes] = useState<PlayedNoteEvent[]>([]);
+  const [savedSessions, setSavedSessions] = useState<SavedPracticeSession[]>([]);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [hasUnsavedClip, setHasUnsavedClip] = useState(false);
+
   const lessonRecorderRef = useRef<LocalLessonRecorder | null>(null);
+  const recorderStatusRef = useRef<RecorderStatus>('idle');
   const recordedClipUrlRef = useRef<string | null>(null);
+  const autoRecordMachineRef = useRef(new AutoRecordStateMachine({ silenceTimeoutMs: 20_000 }));
+  const lastTriggerModeRef = useRef<'manual' | 'auto-piano'>('manual');
+  const recentPlayedNotesRef = useRef<PlayedNoteEvent[]>([]);
+  const sessionNotesRef = useRef<PlayedNoteEvent[]>([]);
+  const sessionMarkersRef = useRef<LessonMarker[]>([]);
+  const lessonMarkersRef = useRef<LessonMarker[]>([]);
+  const lessonWorkspaceRef = useRef(lessonWorkspace);
+  const recordingStudentIdRef = useRef(recordingStudentId);
+  const lastSynthNoteAtMsRef = useRef(0);
+  const micStartedByAutoRecordRef = useRef(false);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentBeat, setCurrentBeat] = useState(0);
@@ -245,6 +278,10 @@ export const App: React.FC = () => {
   }, [song.notes, handFilter]);
 
   const learnSteps = useMemo(() => buildLearnSteps(learnNotes), [learnNotes]);
+  const coachAnalysis = useMemo(
+    () => (mode === 'lessons' ? analyzePracticeNotes(recentPlayedNotes) : analyzePracticeNotes([])),
+    [mode, recentPlayedNotes]
+  );
 
   // Refs for RAF audio-clock loop and non-stale handlers
   const beatRef = useRef(0);
@@ -307,6 +344,29 @@ export const App: React.FC = () => {
   useEffect(() => {
     modalOpenRef.current = songbookOpen || pairModalOpen;
   }, [songbookOpen, pairModalOpen]);
+  useEffect(() => {
+    recentPlayedNotesRef.current = recentPlayedNotes;
+  }, [recentPlayedNotes]);
+  useEffect(() => {
+    lessonMarkersRef.current = lessonMarkers;
+  }, [lessonMarkers]);
+  useEffect(() => {
+    lessonWorkspaceRef.current = lessonWorkspace;
+  }, [lessonWorkspace]);
+  useEffect(() => {
+    recordingStudentIdRef.current = recordingStudentId;
+  }, [recordingStudentId]);
+
+  // Load local IndexedDB practice session archive on mount
+  useEffect(() => {
+    let active = true;
+    void loadSavedSessions().then((items) => {
+      if (active) setSavedSessions(items);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Accessible focus management & Escape dismissal for Pair modal
   useEffect(() => {
@@ -425,8 +485,10 @@ export const App: React.FC = () => {
   // Core note activation handler (shared by Touch Piano, Computer Keyboard, Web MIDI, and Acoustic Mic)
   const handleNoteInput = useCallback(
     (midi: number, velocity: number, source: 'touch' | 'midi' | 'keyboard' | 'mic') => {
+      const nowMs = Date.now();
       void ensureAudioUnlocked();
       if (source !== 'mic') {
+        lastSynthNoteAtMsRef.current = nowMs;
         synthEngine.noteOn(midi, velocity, `${source}-${midi}`);
       }
 
@@ -435,6 +497,65 @@ export const App: React.FC = () => {
         next.add(midi);
         return next;
       });
+
+      const noteEvent: PlayedNoteEvent = { midi, timestampMs: nowMs, source };
+      setRecentPlayedNotes((prev) => {
+        const next = [...prev, noteEvent];
+        return next.length > 80 ? next.slice(-80) : next;
+      });
+      if (recorderStatusRef.current === 'recording') {
+        sessionNotesRef.current.push(noteEvent);
+      }
+
+      // Feed Auto-Record state machine ONLY for physical piano input (mic/midi), NEVER while
+      // a manual recording is running, a start is in flight, or our own backing track is playing via mic.
+      const recStatus = recorderStatusRef.current;
+      const isAutoRecording =
+        recStatus === 'recording' && lastTriggerModeRef.current === 'auto-piano';
+      const isRecorderFree =
+        recStatus === 'idle' || recStatus === 'stopped' || recStatus === 'error';
+      const isBackingMicEcho =
+        source === 'mic' && isPlayingRef.current && settingsRef.current.backingTrackEnabled;
+
+      if ((isRecorderFree || isAutoRecording) && !isBackingMicEcho) {
+        const autoAction = autoRecordMachineRef.current.onMusicalNote(midi, nowMs, source);
+        if (autoAction.type === 'start-recording') {
+          const rec = lessonRecorderRef.current;
+          if (!rec) {
+            autoRecordMachineRef.current.arm();
+          } else {
+            lastTriggerModeRef.current = 'auto-piano';
+            sessionNotesRef.current = [noteEvent];
+            sessionMarkersRef.current = [];
+            void rec.start(micRef.current?.getStream()).then((started) => {
+              if (!started) {
+                if (autoRecordMachineRef.current.getState() === 'recording') {
+                  autoRecordMachineRef.current.arm();
+                  setAutoRecordState('armed');
+                  setAutoRecordSilenceSec(null);
+                }
+                return;
+              }
+              setAutoRecordState('recording');
+              const activeStu =
+                lessonWorkspaceRef.current.students.find(
+                  (s) => s.id === recordingStudentIdRef.current
+                ) ?? lessonWorkspaceRef.current.students[0];
+              if (activeStu) {
+                const startMarker: LessonMarker = {
+                  id: `m-auto-${nowMs}`,
+                  timestampSec: 0,
+                  type: 'student-turn',
+                  studentId: activeStu.id,
+                  text: `${activeStu.label} auto-started at piano`,
+                };
+                sessionMarkersRef.current = [startMarker];
+                setLessonMarkers((prev) => [startMarker, ...prev]);
+              }
+            });
+          }
+        }
+      }
 
       const currentMode = modeRef.current;
       const curSettings = settingsRef.current;
@@ -740,6 +861,9 @@ export const App: React.FC = () => {
       if (modeRef.current === 'tuner') return;
 
       const now = Date.now();
+      // Suppress acoustic mic echo from our own touch/keyboard/MIDI synth notes
+      if (now - lastSynthNoteAtMsRef.current < 260) return;
+
       const prev = lastAcousticMidiRef.current;
       const isNewNote = !prev || prev.midi !== reading.nearestMidi;
       const allowSamePitchRetrigger =
@@ -757,16 +881,32 @@ export const App: React.FC = () => {
     [handleNoteInput, handleNoteRelease]
   );
 
-  const startMic = useCallback(async () => {
+  const startMic = useCallback(async (): Promise<boolean> => {
+    if (recorderStatusRef.current === 'starting' || recorderStatusRef.current === 'recording') {
+      setRecorderMessage('Stop active recording before changing microphone input.');
+      return false;
+    }
     setDismissedMicAlert(false);
     await ensureAudioUnlocked();
     if (!micRef.current) {
       micRef.current = new MicrophonePitchInput(handlePitchReading, setMicState);
     }
     await micRef.current.start();
+    const stream = micRef.current.getStream();
+    return Boolean(stream && stream.active && stream.getAudioTracks().some((t) => t.readyState === 'live'));
   }, [ensureAudioUnlocked, handlePitchReading]);
 
   const stopMic = useCallback(() => {
+    if (recorderStatusRef.current === 'starting' || recorderStatusRef.current === 'recording') {
+      setRecorderMessage('Stop active recording before turning off the microphone.');
+      return;
+    }
+    micStartedByAutoRecordRef.current = false;
+    if (autoRecordMachineRef.current.getState() !== 'disarmed') {
+      autoRecordMachineRef.current.disarm();
+      setAutoRecordState('disarmed');
+      setAutoRecordSilenceSec(null);
+    }
     micRef.current?.stop();
     setPitch(null);
   }, []);
@@ -775,8 +915,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     const rec = new LocalLessonRecorder({
       onStatusChange: (status, msg) => {
+        recorderStatusRef.current = status;
         setRecorderStatus(status);
         setRecorderMessage(msg);
+        // If recording ends externally (mic unplugged, track ended, error), keep auto-record state machine in sync
+        if (
+          (status === 'stopped' || status === 'error' || status === 'idle') &&
+          autoRecordMachineRef.current.getState() === 'recording'
+        ) {
+          autoRecordMachineRef.current.arm();
+          setAutoRecordState('armed');
+          setAutoRecordSilenceSec(null);
+        }
       },
       onLevel: setRecorderLevel,
       onElapsed: setRecorderElapsedSec,
@@ -786,6 +936,43 @@ export const App: React.FC = () => {
         }
         recordedClipUrlRef.current = nextClip.url;
         setRecordedClip(nextClip);
+
+        // Analyze ONLY the notes and markers captured during this specific recording session
+        const sessionNotes = [...sessionNotesRef.current];
+        const sessionMarkers = [...sessionMarkersRef.current];
+        const analysis = analyzePracticeNotes(sessionNotes);
+        const ws = lessonWorkspaceRef.current;
+        const stu =
+          ws.students.find((s) => s.id === recordingStudentIdRef.current) ?? ws.students[0];
+        const session: SavedPracticeSession = {
+          id: `session-${Date.now()}`,
+          createdAt: nextClip.createdAt,
+          durationSec: nextClip.durationSec,
+          studentId: stu?.id ?? 'student-1',
+          studentLabel: stu?.label ?? 'Student 1',
+          triggerMode: lastTriggerModeRef.current,
+          detectedSongTitle: analysis.topMatch?.fingerprint.title ?? null,
+          detectedKey: analysis.detectedKey?.keyName ?? null,
+          noteCount: analysis.noteCount,
+          coachingBullets: analysis.coachingBullets.slice(0, 3),
+          markers: sessionMarkers,
+          audioMimeType: nextClip.mimeType,
+          audioExtension: nextClip.extension,
+          audioBlob: nextClip.blob,
+        };
+        void saveSessionToArchive(session).then((result) => {
+          if (result.ok) {
+            setArchiveError(null);
+            setHasUnsavedClip(false);
+            void loadSavedSessions().then(setSavedSessions);
+          } else {
+            setArchiveError(
+              result.error ??
+                'Could not persist recording to on-device storage. Use Download Audio so it is not lost.'
+            );
+            setHasUnsavedClip(true);
+          }
+        });
       },
     });
     lessonRecorderRef.current = rec;
@@ -799,84 +986,155 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Warn before closing/reloading page while actively recording or holding an unsaved audio clip
+  // 1-second silence watchdog for Auto-Record on Piano Activity
   useEffect(() => {
-    if (recorderStatus !== 'recording' && !recordedClip) return;
-    const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [recorderStatus, recordedClip]);
+    if (autoRecordState === 'disarmed') {
+      setAutoRecordSilenceSec(null);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const action = autoRecordMachineRef.current.onTick(now);
+      if (action.type === 'stop-recording') {
+        setAutoRecordState('armed');
+        setAutoRecordSilenceSec(null);
+        if (
+          recorderStatusRef.current === 'recording' &&
+          lastTriggerModeRef.current === 'auto-piano'
+        ) {
+          lessonRecorderRef.current?.stop();
+        }
+      } else {
+        setAutoRecordSilenceSec(autoRecordMachineRef.current.getSilenceCountdownSec(now));
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [autoRecordState]);
+
+  const toggleAutoRecord = useCallback(async () => {
+    if (autoRecordMachineRef.current.getState() !== 'disarmed') {
+      const disarmAction = autoRecordMachineRef.current.disarm();
+      setAutoRecordState('disarmed');
+      setAutoRecordSilenceSec(null);
+      if (
+        disarmAction.type === 'stop-recording' &&
+        recorderStatusRef.current === 'recording' &&
+        lastTriggerModeRef.current === 'auto-piano'
+      ) {
+        lessonRecorderRef.current?.stop();
+      }
+      if (
+        micStartedByAutoRecordRef.current &&
+        recorderStatusRef.current !== 'recording' &&
+        recorderStatusRef.current !== 'starting'
+      ) {
+        micStartedByAutoRecordRef.current = false;
+        micRef.current?.stop();
+        setPitch(null);
+      }
+      setRecorderMessage('Auto-Record disarmed. Tap Enable Auto-Record or Record Lesson Locally anytime.');
+      return;
+    }
+
+    // Request/verify live microphone permission BEFORE arming (never show ARMED if mic failed!)
+    const hadMicAlready = Boolean(micRef.current?.getStream()?.active);
+    const micReady = hadMicAlready ? true : await startMic();
+    if (!micReady) {
+      setAutoRecordState('disarmed');
+      setRecorderMessage(
+        'Microphone permission is required to arm Auto-Record. Allow Microphone access and try again.'
+      );
+      return;
+    }
+
+    micStartedByAutoRecordRef.current = !hadMicAlready;
+    autoRecordMachineRef.current.arm();
+    setAutoRecordState('armed');
+    setRecorderMessage(
+      'Auto-Record ARMED — listening locally for 3+ musical notes (mic or USB MIDI). Recording starts automatically.'
+    );
+  }, [startMic]);
 
   const startLessonRecording = useCallback(() => {
-    // Release pitch mic before opening MediaRecorder so iPad Safari never contends for audio input
-    if (micRef.current) {
-      micRef.current.stop();
-      setPitch(null);
+    if (recorderStatusRef.current === 'starting' || recorderStatusRef.current === 'recording') {
+      return;
     }
+    lastTriggerModeRef.current = 'manual';
+    sessionNotesRef.current = [];
+    sessionMarkersRef.current = [];
     const activeStu =
       lessonWorkspace.students.find((s) => s.id === recordingStudentId) ??
       lessonWorkspace.students[0];
-    setLessonMarkers((prev) => [
-      {
+    // Reuse active pitch mic stream if already open (avoids dual-getUserMedia contention on iPad Safari)
+    void lessonRecorderRef.current?.start(micRef.current?.getStream()).then((started) => {
+      if (!started || !activeStu) return;
+      const startMarker: LessonMarker = {
         id: `m-start-${Date.now()}`,
         timestampSec: 0,
         type: 'student-turn',
         studentId: activeStu.id,
         text: `${activeStu.label} starts lesson`,
-      },
-      ...prev,
-    ]);
-    void lessonRecorderRef.current?.start();
+      };
+      sessionMarkersRef.current = [startMarker];
+      setLessonMarkers((prev) => [startMarker, ...prev]);
+    });
   }, [lessonWorkspace.students, recordingStudentId]);
 
   const stopLessonRecording = useCallback(() => {
+    if (autoRecordMachineRef.current.getState() === 'recording') {
+      autoRecordMachineRef.current.arm();
+      setAutoRecordState('armed');
+      setAutoRecordSilenceSec(null);
+    }
     lessonRecorderRef.current?.stop();
   }, []);
 
   const switchRecordingStudent = useCallback(
     (studentId: string) => {
       setRecordingStudentId(studentId);
-      if (recorderStatus === 'recording') {
+      if (recorderStatusRef.current === 'recording') {
         const target = lessonWorkspace.students.find((s) => s.id === studentId);
-        setLessonMarkers((prev) => [
-          ...prev,
-          {
-            id: `m-turn-${Date.now()}`,
-            timestampSec: recorderElapsedSec,
-            type: 'student-turn',
-            studentId,
-            text: `Switched to ${target?.label ?? studentId}`,
-          },
-        ]);
+        const turnMarker: LessonMarker = {
+          id: `m-turn-${Date.now()}`,
+          timestampSec: recorderElapsedSec,
+          type: 'student-turn',
+          studentId,
+          text: `Switched to ${target?.label ?? studentId}`,
+        };
+        sessionMarkersRef.current.push(turnMarker);
+        setLessonMarkers((prev) => [...prev, turnMarker]);
       }
     },
-    [lessonWorkspace.students, recorderElapsedSec, recorderStatus]
+    [lessonWorkspace.students, recorderElapsedSec]
   );
 
   const stampLessonMarker = useCallback(
     (noteText: string) => {
-      setLessonMarkers((prev) => [
-        ...prev,
-        {
-          id: `m-note-${Date.now()}`,
-          timestampSec: recorderElapsedSec,
-          type: 'section-note',
-          studentId: recordingStudentId,
-          text: noteText,
-        },
-      ]);
+      const noteMarker: LessonMarker = {
+        id: `m-note-${Date.now()}`,
+        timestampSec: recorderElapsedSec,
+        type: 'section-note',
+        studentId: recordingStudentId,
+        text: noteText,
+      };
+      if (recorderStatusRef.current === 'recording') {
+        sessionMarkersRef.current.push(noteMarker);
+      }
+      setLessonMarkers((prev) => [...prev, noteMarker]);
     },
     [recorderElapsedSec, recordingStudentId]
   );
 
+  // Warn before closing/reloading page while actively recording OR if archive persistence failed
   useEffect(() => {
-    if (mode === 'lessons' && micState.status === 'listening') {
-      stopMic();
-    }
-  }, [mode, micState.status, stopMic]);
+    if (recorderStatus !== 'recording' && !hasUnsavedClip) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [recorderStatus, hasUnsavedClip]);
 
   useEffect(() => {
     return () => {
@@ -1012,6 +1270,36 @@ export const App: React.FC = () => {
       setSavedTempoBeforeAssignment(null);
     }
   }, [savedTempoBeforeAssignment, updateSettings]);
+
+  const handleOpenMatchedSong = useCallback(
+    (matchedSongId: string) => {
+      handleSelectSong(matchedSongId);
+      setMode('learn');
+    },
+    [handleSelectSong]
+  );
+
+  const handleSaveCoachAssignment = useCallback(
+    (studentId: string) => {
+      const assignment = buildAssignmentFromCoach(coachAnalysis, studentId);
+      updateLessonWorkspace({
+        ...lessonWorkspace,
+        assignments: [assignment, ...lessonWorkspace.assignments],
+      });
+    },
+    [coachAnalysis, lessonWorkspace, updateLessonWorkspace]
+  );
+
+  const handleDeleteSavedSession = useCallback(async (sessionId: string): Promise<boolean> => {
+    const res = await deleteSessionFromArchive(sessionId);
+    if (res.ok) {
+      setArchiveError(null);
+      setSavedSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      return true;
+    }
+    setArchiveError(res.error ?? 'Could not delete saved session from device storage.');
+    return false;
+  }, []);
 
   const togglePlay = useCallback(() => {
     void ensureAudioUnlocked();
@@ -1214,12 +1502,27 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => setMode('lessons')}
                   data-testid="header-rec-pill"
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-black text-white shadow"
+                  aria-label={`Recording active (${formatTimestamp(recorderElapsedSec)}) — open Lessons Studio`}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-rose-700 px-3 py-2 text-xs font-black text-white shadow hover:bg-rose-800"
                 >
                   <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
                   <span>REC {formatTimestamp(recorderElapsedSec)}</span>
                 </button>
               )}
+              {recorderStatus !== 'recording' &&
+                autoRecordState === 'armed' &&
+                mode !== 'lessons' && (
+                  <button
+                    type="button"
+                    onClick={() => setMode('lessons')}
+                    data-testid="header-armed-pill"
+                    aria-label="Auto-record microphone armed — open Lessons Studio"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400/15 px-3 py-2 text-xs font-extrabold text-amber-200 hover:bg-amber-400/25"
+                  >
+                    <Radio className="h-3.5 w-3.5" />
+                    <span className="hidden lg:inline">Auto-Rec Armed</span>
+                  </button>
+                )}
 
               <button
                 type="button"
@@ -1238,12 +1541,12 @@ export const App: React.FC = () => {
 
               <button
                 type="button"
-                disabled={isMicStarting || recorderStatus === 'recording' || mode === 'lessons'}
+                disabled={isMicStarting || recorderStatus === 'recording'}
                 onClick={isMicActive ? stopMic : () => void startMic()}
                 data-testid="header-mic-btn"
                 title={
                   recorderStatus === 'recording'
-                    ? 'Pitch mic disabled while Lesson Recorder is active'
+                    ? 'Pitch mic locked while Lesson Recorder is active'
                     : micState.message
                 }
                 className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-50 ${
@@ -1422,11 +1725,25 @@ export const App: React.FC = () => {
               recordingStudentId,
               markers: lessonMarkers,
               clip: recordedClip,
+              autoRecordState,
+              autoRecordSilenceSec,
+              onToggleAutoRecord: () => void toggleAutoRecord(),
               onStartRecording: startLessonRecording,
               onStopRecording: stopLessonRecording,
               onSwitchRecordingStudent: switchRecordingStudent,
               onStampMarker: stampLessonMarker,
             }}
+            coachAnalysis={coachAnalysis}
+            savedSessions={savedSessions}
+            archiveError={archiveError}
+            onDismissArchiveError={() => setArchiveError(null)}
+            isMicListening={isMicActive}
+            onStartPitchMic={() => void startMic()}
+            onStopPitchMic={stopMic}
+            onClearCoachNotes={() => setRecentPlayedNotes([])}
+            onOpenMatchedSong={handleOpenMatchedSong}
+            onSaveCoachAssignment={handleSaveCoachAssignment}
+            onDeleteSavedSession={handleDeleteSavedSession}
             onUpdateWorkspace={updateLessonWorkspace}
             onLaunchPractice={handleLaunchAssignmentPractice}
           />
@@ -1445,6 +1762,10 @@ export const App: React.FC = () => {
             roomCode={roomCode}
             syncTransport={syncStatus.transport}
             peerCount={syncStatus.peerCount}
+            recorderStatus={recorderStatus}
+            recorderElapsedSec={recorderElapsedSec}
+            autoRecordState={autoRecordState}
+            onOpenLessons={() => setMode('lessons')}
             onTogglePlay={togglePlay}
             onRestart={() => resetPlayback(0, false)}
             onToggleAutoStart={() =>

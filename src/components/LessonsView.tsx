@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -8,8 +8,11 @@ import {
   ClipboardList,
   Download,
   FileJson,
+  History,
   Mic,
+  Play,
   Plus,
+  Radio,
   Send,
   ShieldCheck,
   Square,
@@ -29,6 +32,14 @@ import {
   type PracticeAssignment,
 } from '../engine/practicePlan';
 import type { RecordedAudioClip, RecorderStatus } from '../audio/lessonRecorder';
+import type { AutoRecordState } from '../audio/autoRecordEngine';
+import type { PracticeCoachAnalysis } from '../engine/melodyCoach';
+import {
+  loadSessionAudioBlob,
+  MAX_SAVED_SESSIONS,
+  type SavedPracticeSession,
+} from '../state/sessionArchive';
+import { PracticeCoachCard } from './PracticeCoachCard';
 
 export interface LessonRecorderSessionProps {
   status: RecorderStatus;
@@ -38,6 +49,9 @@ export interface LessonRecorderSessionProps {
   recordingStudentId: string;
   markers: LessonMarker[];
   clip: RecordedAudioClip | null;
+  autoRecordState: AutoRecordState;
+  autoRecordSilenceSec: number | null;
+  onToggleAutoRecord: () => void;
   onStartRecording: () => void;
   onStopRecording: () => void;
   onSwitchRecordingStudent: (studentId: string) => void;
@@ -48,6 +62,17 @@ interface LessonsViewProps {
   songs: Song[];
   workspace: LessonWorkspaceState;
   recorder: LessonRecorderSessionProps;
+  coachAnalysis: PracticeCoachAnalysis;
+  savedSessions: SavedPracticeSession[];
+  archiveError: string | null;
+  onDismissArchiveError: () => void;
+  isMicListening: boolean;
+  onStartPitchMic: () => void;
+  onStopPitchMic: () => void;
+  onClearCoachNotes: () => void;
+  onOpenMatchedSong: (songId: string) => void;
+  onSaveCoachAssignment: (studentId: string) => void;
+  onDeleteSavedSession: (sessionId: string) => Promise<boolean>;
   onUpdateWorkspace: (next: LessonWorkspaceState) => void;
   onLaunchPractice: (assignment: PracticeAssignment) => void;
 }
@@ -56,6 +81,17 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
   songs,
   workspace,
   recorder,
+  coachAnalysis,
+  savedSessions,
+  archiveError,
+  onDismissArchiveError,
+  isMicListening,
+  onStartPitchMic,
+  onStopPitchMic,
+  onClearCoachNotes,
+  onOpenMatchedSong,
+  onSaveCoachAssignment,
+  onDeleteSavedSession,
   onUpdateWorkspace,
   onLaunchPractice,
 }) => {
@@ -298,9 +334,92 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
 
   const isRecording = recorder.status === 'recording';
   const isStarting = recorder.status === 'starting';
+  const isAutoArmed = recorder.autoRecordState !== 'disarmed';
+
+  // Lazy single-session audio URL loader (avoids retaining 25 blobs/object URLs in iPad RAM)
+  const [activePlayback, setActivePlayback] = useState<{ sessionId: string; url: string } | null>(
+    null
+  );
+  const [loadingAudioId, setLoadingAudioId] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const activePlaybackUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (activePlaybackUrlRef.current) {
+        URL.revokeObjectURL(activePlaybackUrlRef.current);
+        activePlaybackUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleLoadSessionPlayback = async (session: SavedPracticeSession) => {
+    if (activePlayback?.sessionId === session.id) return;
+    setLoadingAudioId(session.id);
+    setArchiveNotice(null);
+    const blob = await loadSessionAudioBlob(session.id);
+    setLoadingAudioId(null);
+    if (!blob) {
+      setArchiveNotice('Audio data for this session is unavailable in device storage.');
+      return;
+    }
+    if (activePlaybackUrlRef.current) {
+      URL.revokeObjectURL(activePlaybackUrlRef.current);
+    }
+    const url = URL.createObjectURL(blob);
+    activePlaybackUrlRef.current = url;
+    setActivePlayback({ sessionId: session.id, url });
+  };
+
+  const handleDownloadArchivedSession = async (session: SavedPracticeSession) => {
+    setArchiveNotice(null);
+    const blob = await loadSessionAudioBlob(session.id);
+    if (!blob) {
+      setArchiveNotice('Could not read saved audio from device storage for download.');
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `practice-${session.createdAt.slice(0, 10)}-${session.id.slice(-4)}.${session.audioExtension}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleConfirmDeleteSession = async (sessionId: string) => {
+    const ok = await onDeleteSavedSession(sessionId);
+    setPendingDeleteId(null);
+    if (ok) {
+      if (activePlayback?.sessionId === sessionId) {
+        if (activePlaybackUrlRef.current) {
+          URL.revokeObjectURL(activePlaybackUrlRef.current);
+          activePlaybackUrlRef.current = null;
+        }
+        setActivePlayback(null);
+      }
+      setArchiveNotice('Saved practice session removed from this device.');
+    }
+  };
 
   return (
-    <div className="grid gap-4 lg:grid-cols-12" data-testid="lessons-view">
+    <div className="space-y-4" data-testid="lessons-view">
+      {/* Top Full-Width Live Melody Finder & Practice Coach */}
+      <PracticeCoachCard
+        analysis={coachAnalysis}
+        studentLabel={activePlanStudent.label}
+        isMicListening={isMicListening}
+        isRecordingActive={isRecording || isStarting}
+        onStartListening={onStartPitchMic}
+        onStopListening={onStopPitchMic}
+        onClearNotes={onClearCoachNotes}
+        onOpenMatchedSong={onOpenMatchedSong}
+        onSaveAsAssignment={() => onSaveCoachAssignment(activePlanStudent.id)}
+      />
+
+      <div className="grid gap-4 lg:grid-cols-12">
       {/* Left Column: Local-Only Lesson Recorder & Live Student Turn Markers */}
       <section className="space-y-4 rounded-3xl border border-slate-800 bg-slate-900/90 p-4 shadow-xl sm:p-5 lg:col-span-5">
         <div className="flex items-start justify-between gap-2">
@@ -321,6 +440,50 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
           </span>
         </div>
 
+        {/* Auto-Record on Piano Activity Card */}
+        <div className="space-y-2 rounded-2xl border border-sky-400/35 bg-sky-500/10 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold text-sky-200">
+              <Radio className="h-4 w-4 text-sky-300" />
+              <span>Auto-Record When Piano Plays</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {recorder.autoRecordState === 'recording' && recorder.autoRecordSilenceSec !== null && (
+                <span
+                  className="rounded-lg bg-rose-950/90 px-2.5 py-1 text-[11px] font-bold text-rose-200"
+                  aria-live="polite"
+                  data-testid="auto-record-countdown"
+                >
+                  Saves in {recorder.autoRecordSilenceSec}s
+                </span>
+              )}
+              <button
+                type="button"
+                aria-pressed={isAutoArmed}
+                data-testid="auto-record-toggle"
+                onClick={recorder.onToggleAutoRecord}
+                className={`min-h-[44px] rounded-xl px-3.5 py-2 text-xs font-black transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
+                  isAutoArmed
+                    ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                    : 'bg-slate-800 text-slate-100 hover:bg-slate-700'
+                }`}
+              >
+                {recorder.autoRecordState === 'recording'
+                  ? 'Auto-Recording · Disarm'
+                  : isAutoArmed
+                  ? 'ARMED · Disarm'
+                  : 'Enable Auto-Record'}
+              </button>
+            </div>
+          </div>
+          <p className="text-[11px] leading-relaxed text-slate-200">
+            Starts local microphone recording after 3 musical notes across ≥2 pitches (via mic or
+            USB MIDI) and saves to this device after 20s of silence. Other loud pitched room sounds
+            or TV music may also trigger capture, and ambient room conversation is recorded while
+            active — audio stays 100% on this device.
+          </p>
+        </div>
+
         {/* Record / Stop Primary Action */}
         <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-3.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -329,9 +492,9 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
               disabled={isStarting}
               onClick={isRecording ? recorder.onStopRecording : recorder.onStartRecording}
               data-testid="lesson-record-btn"
-              className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-black shadow-lg transition disabled:opacity-60 ${
+              className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-black shadow-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 disabled:opacity-60 ${
                 isRecording
-                  ? 'bg-rose-600 text-white hover:bg-rose-500'
+                  ? 'bg-rose-700 text-white hover:bg-rose-800'
                   : 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
               }`}
             >
@@ -858,7 +1021,168 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
             })}
           </div>
         )}
+        {/* Saved On-Device Practice & Lesson Archive (IndexedDB) */}
+        <div
+          className="space-y-2.5 border-t border-slate-800 pt-4"
+          data-testid="saved-sessions-archive"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-sky-300">
+              <History className="h-4 w-4" />
+              Recent Recorded Practice Sessions ({savedSessions.length}/{MAX_SAVED_SESSIONS} on this device)
+            </div>
+          </div>
+
+          {archiveError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3 py-2 text-xs text-rose-100"
+              data-testid="archive-error-banner"
+            >
+              <span>{archiveError}</span>
+              <button
+                type="button"
+                onClick={onDismissArchiveError}
+                className="min-h-[44px] rounded-lg bg-rose-900/80 px-3 py-1 font-bold text-white hover:bg-rose-800"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {archiveNotice && (
+            <div
+              aria-live="polite"
+              className="rounded-xl border border-slate-700 bg-slate-950/90 px-3 py-2 text-xs text-slate-200"
+            >
+              {archiveNotice}
+            </div>
+          )}
+
+          {savedSessions.length === 0 ? (
+            <div
+              className="rounded-2xl border border-dashed border-slate-700 bg-slate-950/60 p-4 text-xs text-slate-300"
+              data-testid="saved-sessions-empty"
+            >
+              No recorded practice sessions saved on this device yet. Enable{' '}
+              <strong className="text-white">Auto-Record</strong> or tap{' '}
+              <strong className="text-white">Record Lesson Locally</strong> to save clips here
+              (keeps up to {MAX_SAVED_SESSIONS} newest sessions locally in browser storage).
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {savedSessions.map((session) => {
+                const dateLabel = new Date(session.createdAt).toLocaleString([], {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                });
+                const title =
+                  session.detectedSongTitle ??
+                  (session.detectedKey
+                    ? `Practice in ${session.detectedKey}`
+                    : `${session.studentLabel} Session`);
+                const isLoadedForPlay = activePlayback?.sessionId === session.id;
+                const isConfirmingDelete = pendingDeleteId === session.id;
+
+                return (
+                  <div
+                    key={session.id}
+                    data-testid={`saved-session-${session.id}`}
+                    className="space-y-2 rounded-2xl border border-slate-800 bg-slate-950/80 p-3.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-black text-white">{title}</span>
+                          <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                            {session.triggerMode === 'auto-piano' ? 'Auto-Recorded' : 'Manual'}
+                          </span>
+                          <span className="rounded-md bg-sky-500/15 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                            {session.studentLabel}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300">
+                          {dateLabel} · {formatTimestamp(session.durationSec)} · {session.noteCount} notes
+                        </div>
+                      </div>
+
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmDeleteSession(session.id)}
+                            aria-label={`Confirm delete ${title} from ${dateLabel}`}
+                            className="min-h-[44px] rounded-xl bg-rose-700 px-3 py-2 text-xs font-black text-white hover:bg-rose-800"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteId(null)}
+                            className="min-h-[44px] rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPendingDeleteId(session.id)}
+                          aria-label={`Delete recording ${title} from ${dateLabel}`}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl bg-slate-900 text-slate-300 hover:bg-rose-500/20 hover:text-rose-200"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    {session.coachingBullets.length > 0 && (
+                      <p className="text-slate-200">{session.coachingBullets[0]}</p>
+                    )}
+
+                    {session.hasAudio !== false && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {isLoadedForPlay && activePlayback ? (
+                          <audio
+                            controls
+                            autoPlay
+                            src={activePlayback.url}
+                            aria-label={`Audio playback for ${title} from ${dateLabel}`}
+                            className="h-10 flex-1"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={loadingAudioId === session.id}
+                            onClick={() => void handleLoadSessionPlayback(session)}
+                            aria-label={`Play recording ${title} from ${dateLabel}`}
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-sky-500/20 px-3.5 py-2 text-xs font-extrabold text-sky-100 hover:bg-sky-500/30"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            {loadingAudioId === session.id ? 'Loading…' : 'Play Recording'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadArchivedSession(session)}
+                          aria-label={`Download recording ${title} from ${dateLabel}`}
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-slate-800 px-3.5 py-2 text-xs font-bold text-slate-100 hover:bg-slate-700"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Download
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </section>
+      </div>
     </div>
   );
 };
