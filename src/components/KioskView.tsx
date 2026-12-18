@@ -1,5 +1,8 @@
 import React, { useMemo } from 'react';
 import { ArrowLeft, Monitor, Pause, Play, Radio, RotateCcw, Sparkles } from 'lucide-react';
+import type { AutoRecordState } from '../audio/autoRecordEngine';
+import type { RecorderStatus } from '../audio/lessonRecorder';
+import { formatTimestamp } from '../engine/practicePlan';
 import type { NoteEvent, Song, UserSettings } from '../types/music';
 import type { CooperativeScoreState } from '../engine/scoring';
 import type { SyncTransport } from '../sync/roomSync';
@@ -18,6 +21,10 @@ interface KioskViewProps {
   roomCode: string;
   syncTransport: SyncTransport;
   peerCount: number;
+  recorderStatus?: RecorderStatus;
+  recorderElapsedSec?: number;
+  autoRecordState?: AutoRecordState;
+  onOpenLessons?: () => void;
   onTogglePlay: () => void;
   onRestart: () => void;
   onToggleAutoStart: () => void;
@@ -38,6 +45,10 @@ export const KioskView: React.FC<KioskViewProps> = ({
   roomCode,
   syncTransport,
   peerCount,
+  recorderStatus = 'idle',
+  recorderElapsedSec = 0,
+  autoRecordState = 'disarmed',
+  onOpenLessons,
   onTogglePlay,
   onRestart,
   onToggleAutoStart,
@@ -118,6 +129,30 @@ export const KioskView: React.FC<KioskViewProps> = ({
 
         {/* Arm's-Length Kiosk Actions & Remote Pairing */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {recorderStatus === 'recording' && (
+            <button
+              type="button"
+              onClick={onOpenLessons}
+              data-testid="kiosk-rec-pill"
+              aria-label={`Recording active (${formatTimestamp(recorderElapsedSec)}) — open Lessons Studio`}
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl bg-rose-700 px-4 py-2 text-sm font-black text-white shadow hover:bg-rose-800"
+            >
+              <span className="h-2.5 w-2.5 rounded-full bg-white animate-pulse" />
+              <span>REC {formatTimestamp(recorderElapsedSec)}</span>
+            </button>
+          )}
+          {recorderStatus !== 'recording' && autoRecordState === 'armed' && (
+            <button
+              type="button"
+              onClick={onOpenLessons}
+              data-testid="kiosk-armed-pill"
+              aria-label="Auto-record microphone armed — open Lessons Studio"
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-2xl border border-amber-400/60 bg-amber-400/15 px-4 py-2 text-sm font-extrabold text-amber-200 hover:bg-amber-400/25"
+            >
+              <Radio className="h-4 w-4" />
+              <span>Auto-Rec Armed</span>
+            </button>
+          )}
           <div
             className="flex min-h-[48px] items-center gap-2 rounded-2xl border border-sky-400/50 bg-sky-500/15 px-4 py-2 text-sm font-extrabold text-sky-100"
             data-testid="kiosk-room-badge"

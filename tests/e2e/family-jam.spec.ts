@@ -270,11 +270,10 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await page.getByTestId('nav-mode-lessons').click();
     await expect(page.getByTestId('lesson-markers-list')).toContainText('Bars 1-4 smooth fingering');
 
-    // Live Melody Finder & Practice Coach: play transposed Ode to Joy (D Major: F#4 F#4 G4 A4 A4 G4 F#4 E4)
-    const clearBtn = page.getByTestId('coach-clear-btn');
-    if (await clearBtn.isVisible()) {
-      await clearBtn.click();
-    }
+    // Live Melody Finder & Practice Coach: clear prior Learn-mode notes explicitly, then play transposed Ode to Joy (D Major)
+    await expect(page.getByTestId('coach-clear-btn')).toBeVisible();
+    await page.getByTestId('coach-clear-btn').click();
+    await expect(page.getByTestId('saved-sessions-empty')).toBeVisible();
     await page.evaluate(async () => {
       const w = window as unknown as { __familyJamTest?: { triggerMidiNote: (m: number) => void } };
       const transposedOdeToJoy = [66, 66, 67, 69, 69, 67, 66, 64];
@@ -284,8 +283,11 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
       }
     });
     await expect(page.getByTestId('coach-melody-match')).toContainText('Ode to Joy');
+    await expect(page.getByTestId('coach-detected-key')).toContainText('Key: D Major');
     await expect(page.getByTestId('coach-next-notes')).toContainText('D4 → D4 → E4 → F#4');
     await page.getByTestId('coach-save-assignment-btn').click();
+    await expect(page.getByTestId('coach-save-assignment-btn')).toContainText('Saved to');
+    await expect(page.getByTestId('coach-save-assignment-btn')).toBeDisabled();
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, '11-ipad-1180x820-melody-coach.png'),

@@ -1,23 +1,27 @@
 export type AutoRecordState = 'disarmed' | 'armed' | 'recording';
+export type AutoRecordNoteSource = 'mic' | 'midi' | 'touch' | 'keyboard';
 
 export interface AutoRecordOptions {
-  /** Number of distinct musical note onsets within the trigger window required to auto-start. */
+  /** Number of musical note onsets within the trigger window required to auto-start. */
   minNotesToTrigger?: number;
   /** Time window (ms) in which trigger notes must occur. */
   triggerWindowMs?: number;
   /** Silence duration (ms) after the last musical note before auto-stopping and saving. */
   silenceTimeoutMs?: number;
+  /** Which note sources are allowed to trigger auto-record (defaults to physical piano mic/midi). */
+  allowedSources?: ReadonlyArray<AutoRecordNoteSource>;
 }
 
 export type AutoRecordAction =
   | { type: 'none' }
   | { type: 'start-recording'; triggerMidi: number }
-  | { type: 'stop-recording'; reason: 'silence-timeout' };
+  | { type: 'stop-recording'; reason: 'silence-timeout' | 'disarmed' };
 
 /**
  * Deterministic state machine for sound-triggered Auto-Record on Piano Activity.
- * Rejects stray room noises/speech by requiring multiple clear musical note onsets
- * within a short window, then auto-stops after prolonged silence and re-arms.
+ * Filters single-pitch tones by requiring multiple clear musical note onsets
+ * across >=2 distinct pitches within a short window, then auto-stops after
+ * prolonged silence and immediately re-arms.
  */
 export class AutoRecordStateMachine {
   private state: AutoRecordState = 'disarmed';
@@ -27,11 +31,13 @@ export class AutoRecordStateMachine {
   private readonly minNotesToTrigger: number;
   private readonly triggerWindowMs: number;
   private readonly silenceTimeoutMs: number;
+  private readonly allowedSources: Set<AutoRecordNoteSource>;
 
   constructor(options: AutoRecordOptions = {}) {
     this.minNotesToTrigger = options.minNotesToTrigger ?? 3;
     this.triggerWindowMs = options.triggerWindowMs ?? 4500;
     this.silenceTimeoutMs = options.silenceTimeoutMs ?? 20_000;
+    this.allowedSources = new Set(options.allowedSources ?? ['mic', 'midi']);
   }
 
   getState(): AutoRecordState {
@@ -50,15 +56,23 @@ export class AutoRecordStateMachine {
     this.lastActivityMs = 0;
   }
 
-  disarm(): void {
+  /** Disarms auto-record. Returns stop-recording if an auto-started recording was active. */
+  disarm(): AutoRecordAction {
+    const wasRecording = this.state === 'recording';
     this.state = 'disarmed';
     this.recentTriggerNotes = [];
     this.lastActivityMs = 0;
+    return wasRecording ? { type: 'stop-recording', reason: 'disarmed' } : { type: 'none' };
   }
 
-  /** Called when a confirmed musical note onset arrives (from MPM mic pitch or MIDI or touch). */
-  onMusicalNote(midi: number, nowMs: number): AutoRecordAction {
+  /** Called when a confirmed musical note onset arrives (by default only physical mic/midi sources trigger). */
+  onMusicalNote(
+    midi: number,
+    nowMs: number,
+    source: AutoRecordNoteSource = 'mic'
+  ): AutoRecordAction {
     if (this.state === 'disarmed') return { type: 'none' };
+    if (!this.allowedSources.has(source)) return { type: 'none' };
 
     if (this.state === 'recording') {
       this.lastActivityMs = nowMs;

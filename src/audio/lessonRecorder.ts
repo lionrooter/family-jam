@@ -51,9 +51,14 @@ export class LocalLessonRecorder {
   private status: RecorderStatus = 'idle';
   private startGeneration = 0;
   private ownsStream = true;
+  private streamCleanups: Array<() => void> = [];
 
   constructor(callbacks: LessonRecorderCallbacks) {
     this.callbacks = callbacks;
+  }
+
+  getStatus(): RecorderStatus {
+    return this.status;
   }
 
   private setStatus(status: RecorderStatus, message: string): void {
@@ -83,9 +88,11 @@ export class LocalLessonRecorder {
     const gen = ++this.startGeneration;
     let stream: MediaStream;
 
-    if (existingStream && existingStream.active) {
+    // Transition immediately to 'starting' on BOTH paths so concurrent calls cannot race.
+    if (existingStream && existingStream.active && existingStream.getAudioTracks().some((t) => t.readyState === 'live')) {
       stream = existingStream;
       this.ownsStream = false;
+      this.setStatus('starting', 'Starting local recording on active microphone…');
     } else {
       if (!navigator.mediaDevices?.getUserMedia) {
         this.setStatus(
@@ -162,28 +169,45 @@ export class LocalLessonRecorder {
         });
         this.setStatus(
           'stopped',
-          'Recording saved locally on this device. Download audio & markers or send to your local analyzer.'
+          'Recording finished on this device. Review below, download, or send to your local analyzer.'
         );
       };
 
-      if (this.ownsStream) {
-        for (const track of this.stream.getAudioTracks()) {
-          track.onended = () => {
-            if (this.recorder && this.recorder.state === 'recording') {
-              this.recorder.stop();
-            }
-          };
+      // Always monitor track-end & stream-inactive (even on borrowed streams) so stopping the mic
+      // or an OS interruption never leaves the recorder silently recording dead air.
+      const onExternalTrackEnd = () => {
+        if (this.recorder && this.recorder.state === 'recording') {
+          this.recorder.stop();
         }
+      };
+      for (const track of this.stream.getAudioTracks()) {
+        track.addEventListener('ended', onExternalTrackEnd);
+        this.streamCleanups.push(() => track.removeEventListener('ended', onExternalTrackEnd));
+      }
+      if (typeof this.stream.addEventListener === 'function') {
+        this.stream.addEventListener('inactive', onExternalTrackEnd);
+        this.streamCleanups.push(() =>
+          this.stream?.removeEventListener('inactive', onExternalTrackEnd)
+        );
       }
 
-      // Live level meter (explicitly resume AudioContext for iPad Safari)
+      // Live level meter (best-effort AudioContext; never block MediaRecorder startup if Safari suspends non-gesture resume)
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtx) {
-        this.ctx = new AudioCtx();
-        if (this.ctx.state !== 'running') {
-          await this.ctx.resume().catch(() => undefined);
+        if (this.ctx) {
+          void this.ctx.close().catch(() => undefined);
+          this.ctx = null;
+        }
+        const meterCtx = new AudioCtx();
+        this.ctx = meterCtx;
+        if (meterCtx.state !== 'running') {
+          // Non-blocking resume with short timeout guard so auto-start without tap never hangs on iOS Safari
+          void Promise.race([
+            meterCtx.resume().catch(() => undefined),
+            new Promise((r) => window.setTimeout(r, 250)),
+          ]);
         }
         if (gen !== this.startGeneration || !this.stream || !this.ctx) {
           this.cleanupStreams();
@@ -230,7 +254,7 @@ export class LocalLessonRecorder {
   stop(): void {
     if (this.recorder && this.recorder.state === 'recording') {
       this.recorder.stop();
-    } else {
+    } else if (this.status === 'starting') {
       this.startGeneration++;
       this.chunks = [];
       this.cleanupStreams();
@@ -263,18 +287,23 @@ export class LocalLessonRecorder {
       window.clearInterval(this.elapsedTimer);
       this.elapsedTimer = null;
     }
+    for (const detach of this.streamCleanups) {
+      try {
+        detach();
+      } catch {
+        // Ignore listener removal errors
+      }
+    }
+    this.streamCleanups = [];
     if (this.stream) {
       if (this.ownsStream) {
-        this.stream.getTracks().forEach((t) => {
-          t.onended = null;
-          t.stop();
-        });
+        this.stream.getTracks().forEach((t) => t.stop());
       }
       this.stream = null;
     }
     this.ownsStream = true;
     if (this.ctx) {
-      void this.ctx.close();
+      void this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
     this.analyser = null;
