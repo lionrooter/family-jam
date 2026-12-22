@@ -1,4 +1,5 @@
 import { midiToNoteName, noteNameToMidi } from '../audio/pitchEngine';
+import { orbitMelody } from '../data/songs';
 import type { PracticeAssignment } from './practicePlan';
 
 export interface PlayedNoteEvent {
@@ -69,7 +70,7 @@ const MAJOR_PROFILE = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.6
 const MINOR_PROFILE = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
 
 /**
- * Curated 22-melody public-domain & original fingerprint catalog covering
+ * Curated public-domain & original fingerprint catalog covering
  * Family Jam's full songbook + the most common pieces piano learners hunt for by ear.
  */
 export const MELODY_CATALOG: MelodyFingerprint[] = [
@@ -172,6 +173,16 @@ export const MELODY_CATALOG: MelodyFingerprint[] = [
     notes: ['E4', 'G4', 'E4', 'C4', 'D4', 'G4', 'F4', 'D4', 'E4', 'A4', 'G4', 'E4', 'F4', 'E4', 'D4', 'C4'],
     fingerHint: 'RH 3-5-3-1 over the 4-chord groove',
     practiceTip: 'Lock your right hand into the steady 4-chord pop groove before adding left-hand bass.',
+  },
+  {
+    id: 'starlight-orbit',
+    title: 'Starlight Orbit',
+    composer: 'Family Jam Originals',
+    songId: 'starlight-orbit',
+    canonicalKey: { root: 9, mode: 'Minor' },
+    notes: orbitMelody,
+    fingerHint: 'RH 1–5, 2–5, 3–5, then 4–5–3–2',
+    practiceTip: 'Count two bars of three for each bass note. Let the high E float above it.',
   },
   {
     id: 'fur-elise',

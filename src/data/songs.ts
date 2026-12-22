@@ -74,6 +74,17 @@ function buildSections(
   }));
 }
 
+const orbitId = 'starlight-orbit';
+const orbitPhrases = [
+  ['F', 'F3', 'C4', ['A4', 'E5', 'A4', 'E5']],
+  ['G', 'G3', 'D4', ['B4', 'E5', 'B4', 'E5']],
+  ['Am', 'A3', 'E4', ['C5', 'E5', 'C5', 'E5']],
+  ['Em7', 'E3', 'B3', ['D5', 'E5', 'C5', 'B4']],
+] as const;
+export const orbitMelody = orbitPhrases.flatMap(([, , , notes]) => notes);
+const orbitFingers = { A4: 1, B4: 2, C5: 3, D5: 4, E5: 5 } as const;
+const orbitChart = [...orbitPhrases, ...orbitPhrases];
+
 export const SONGS: Song[] = [
   {
     id: 'when-the-saints',
@@ -750,6 +761,46 @@ export const SONGS: Song[] = [
     sections: buildSections('home-on-the-range', [
       ['Open Plains', 0, 12],
       ['Sunny Skies', 12, 24],
+    ]),
+  },
+  {
+    id: orbitId,
+    title: 'Starlight Orbit',
+    subtitle: 'Slow Cinematic Piano & Ukulele Duet',
+    composer: 'Family Jam Originals',
+    bpm: 68,
+    timeSignature: [3, 4],
+    keySignature: 'A Minor',
+    level: 'beginner',
+    durationBeats: 48,
+    tags: ['Duet', 'Space Waltz', 'Ukulele'],
+    notes: buildNotes(orbitId, orbitChart.flatMap(([, bass, fifth, notes], index): NoteTuple[] => {
+      const start = index * 6;
+      return [
+        [notes[0], start, 2, 'right', orbitFingers[notes[0]]],
+        [bass, start, 6, 'left', 5, 'standard'],
+        [notes[1], start + 2, 1, 'right', 5],
+        [notes[2], start + 3, 2, 'right', orbitFingers[notes[2]]],
+        [fifth, start + 3, 3, 'left', 1, 'full'],
+        [notes[3], start + 5, 1, 'right', orbitFingers[notes[3]]],
+      ];
+    })),
+    chords: buildChords(orbitId, orbitChart.map(([symbol], i) => [
+      symbol, i * 6, 6, ['D', 'rest', 'rest'],
+    ])),
+    lyrics: buildLyrics(orbitId, [
+      [0, 6, 'One little light,'],
+      [6, 12, 'one silver trail,'],
+      [12, 18, 'out past the moon'],
+      [18, 24, 'we gently sail.'],
+      [24, 30, 'Round in the dark,'],
+      [30, 36, 'turning so slow,'],
+      [36, 42, 'home is the star'],
+      [42, 48, 'we always know.'],
+    ]),
+    sections: buildSections(orbitId, [
+      ['Liftoff', 0, 24],
+      ['Return to Earth', 24, 48],
     ]),
   },
 ];
