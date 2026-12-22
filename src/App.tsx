@@ -1547,7 +1547,7 @@ export const App: React.FC = () => {
                     data-testid={`nav-mode-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setMode(item.id)}
-                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-xl px-2 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 min-[1400px]:px-2.5 ${
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 min-[1400px]:px-2.5 ${
                       active
                         ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1594,14 +1594,14 @@ export const App: React.FC = () => {
                 onClick={() => void ensureAudioUnlocked()}
                 data-testid="audio-unlock-btn"
                 title={audioUnlocked ? 'Web Audio engine unlocked' : 'Tap to unlock iPad/browser audio'}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold ${
                   audioUnlocked
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                     : 'border-amber-400/60 bg-amber-400/15 text-amber-200'
                 }`}
               >
                 {audioUnlocked ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                <span className="hidden min-[1400px]:inline">{audioUnlocked ? 'Sound Ready' : 'Enable Sound'}</span>
+                <span className="hidden 2xl:inline">{audioUnlocked ? 'Sound Ready' : 'Enable Sound'}</span>
               </button>
 
               <button
@@ -1614,7 +1614,7 @@ export const App: React.FC = () => {
                     ? 'Pitch mic locked while Lesson Recorder is active'
                     : micState.message
                 }
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-50 ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-50 ${
                   isMicActive
                     ? 'border-rose-400 bg-rose-500/20 text-rose-200'
                     : hasMicError
@@ -1623,7 +1623,7 @@ export const App: React.FC = () => {
                 }`}
               >
                 {isMicActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-                <span className="hidden min-[1400px]:inline">
+                <span className="hidden 2xl:inline">
                   {isMicStarting ? 'Starting…' : isMicActive ? 'Mic On' : 'Mic'}
                 </span>
               </button>
@@ -1631,7 +1631,7 @@ export const App: React.FC = () => {
               <div
                 title={midiState.message}
                 data-testid="midi-status-badge"
-                className={`hidden min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold min-[1400px]:inline-flex ${
+                className={`hidden min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold 2xl:inline-flex ${
                   midiState.status === 'connected'
                     ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
                     : midiState.status === 'denied'
