@@ -49,7 +49,7 @@ export const ControllerView: React.FC<ControllerViewProps> = ({
   const tempoPct = Math.round(remoteState.tempoMultiplier * 100);
   const effectiveBpm = Math.round(currentSong.bpm * remoteState.tempoMultiplier);
   const isPairedWithDisplay =
-    (syncTransport === 'websocket' && (displayCount > 0 || (peerCount > 1 && displayConfirmed))) ||
+    (syncTransport === 'websocket' && displayCount > 0) ||
     (syncTransport === 'broadcast' && displayConfirmed);
 
   const adjustTempo = (deltaPct: number) => {

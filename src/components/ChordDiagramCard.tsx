@@ -26,23 +26,6 @@ export const ChordDiagramCard: React.FC<ChordDiagramCardProps> = ({
   onStrumPreview,
 }) => {
   const def = getChordDefinition(chordSymbol);
-  const frets = instrument === 'guitar' ? def.guitar.frets : def.ukulele.frets;
-  const fingers = instrument === 'guitar' ? def.guitar.fingers : def.ukulele.fingers;
-  const stringLabels = instrument === 'guitar' ? ['E', 'A', 'D', 'G', 'B', 'e'] : ['G', 'C', 'E', 'A'];
-  const stringCount = frets.length;
-
-  const svgWidth = 148;
-  const svgHeight = 128;
-  const padX = 22;
-  const padTop = 24;
-  const gridWidth = svgWidth - padX * 2;
-  const gridHeight = 80;
-  const fretCount = 4;
-  const stringSpacing = gridWidth / (stringCount - 1);
-  const fretSpacing = gridHeight / fretCount;
-
-  const dotColor = instrument === 'guitar' ? '#34d399' : '#c084fc';
-
   return (
     <div
       className={`flex flex-col justify-between rounded-2xl border bg-slate-900/90 p-3.5 shadow-lg ${accentClass}`}
@@ -67,106 +50,7 @@ export const ChordDiagramCard: React.FC<ChordDiagramCardProps> = ({
       </div>
 
       <div className="my-1.5 flex items-center justify-center">
-        <svg
-          viewBox={`0 0 ${svgWidth} ${svgHeight}`}
-          className="h-28 w-36"
-          role="img"
-          aria-label={`${instrument} chord diagram for ${def.name}`}
-        >
-          {/* Nut */}
-          <rect
-            x={padX - 1}
-            y={padTop - 3}
-            width={gridWidth + 2}
-            height={5}
-            rx={2}
-            fill="#cbd5e1"
-          />
-
-          {/* Frets */}
-          {Array.from({ length: fretCount + 1 }).map((_, f) => (
-            <line
-              key={f}
-              x1={padX}
-              x2={padX + gridWidth}
-              y1={padTop + f * fretSpacing}
-              y2={padTop + f * fretSpacing}
-              stroke="#475569"
-              strokeWidth={1.25}
-            />
-          ))}
-
-          {/* Strings + open/muted + finger dots */}
-          {frets.map((fret, idx) => {
-            const x = padX + idx * stringSpacing;
-            return (
-              <g key={idx}>
-                <line
-                  x1={x}
-                  x2={x}
-                  y1={padTop}
-                  y2={padTop + gridHeight}
-                  stroke="#94a3b8"
-                  strokeWidth={instrument === 'guitar' ? 1.8 - idx * 0.16 : 1.4}
-                />
-                {fret === -1 && (
-                  <text
-                    x={x}
-                    y={padTop - 8}
-                    textAnchor="middle"
-                    fill="#f87171"
-                    fontSize="11"
-                    fontWeight="700"
-                  >
-                    ×
-                  </text>
-                )}
-                {fret === 0 && (
-                  <circle
-                    cx={x}
-                    cy={padTop - 11}
-                    r={4}
-                    fill="none"
-                    stroke="#94a3b8"
-                    strokeWidth={1.6}
-                  />
-                )}
-                {fret > 0 && fret <= fretCount && (
-                  <g>
-                    <circle
-                      cx={x}
-                      cy={padTop + (fret - 0.5) * fretSpacing}
-                      r={7.5}
-                      fill={dotColor}
-                    />
-                    {fingers[idx] > 0 && (
-                      <text
-                        x={x}
-                        y={padTop + (fret - 0.5) * fretSpacing + 3.5}
-                        textAnchor="middle"
-                        fill="#090f1d"
-                        fontSize="10"
-                        fontWeight="800"
-                      >
-                        {fingers[idx]}
-                      </text>
-                    )}
-                  </g>
-                )}
-                <text
-                  x={x}
-                  y={padTop + gridHeight + 15}
-                  textAnchor="middle"
-                  fill="#94a3b8"
-                  fontSize="10"
-                  fontWeight="700"
-                >
-                  {stringLabels[idx]}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+        <ChordDiagram instrument={instrument} chordSymbol={chordSymbol} />
       </div>
 
       {/* Strum pattern bar */}
@@ -211,3 +95,131 @@ export const ChordDiagramCard: React.FC<ChordDiagramCardProps> = ({
     </div>
   );
 };
+
+
+export function ChordDiagram({ instrument, chordSymbol, className = 'h-28 w-36' }: {
+  instrument: 'guitar' | 'ukulele';
+  chordSymbol: string;
+  className?: string;
+}) {
+  const def = getChordDefinition(chordSymbol);
+  const frets = instrument === 'guitar' ? def.guitar.frets : def.ukulele.frets;
+  const fingers = instrument === 'guitar' ? def.guitar.fingers : def.ukulele.fingers;
+  const stringLabels = instrument === 'guitar' ? ['E', 'A', 'D', 'G', 'B', 'e'] : ['G', 'C', 'E', 'A'];
+  const stringCount = frets.length;
+
+  const svgWidth = 148;
+  const svgHeight = 128;
+  const padX = 22;
+  const padTop = 24;
+  const gridWidth = svgWidth - padX * 2;
+  const gridHeight = 80;
+  const fretCount = 4;
+  const stringSpacing = gridWidth / (stringCount - 1);
+  const fretSpacing = gridHeight / fretCount;
+
+  const dotColor = instrument === 'guitar' ? '#34d399' : '#c084fc';
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+      className={className}
+      role="img"
+      aria-label={`${instrument} chord diagram for ${def.name}`}
+    >
+      {/* Nut */}
+      <rect
+        x={padX - 1}
+        y={padTop - 3}
+        width={gridWidth + 2}
+        height={5}
+        rx={2}
+        fill="#cbd5e1"
+      />
+
+      {/* Frets */}
+      {Array.from({ length: fretCount + 1 }).map((_, f) => (
+        <line
+          key={f}
+          x1={padX}
+          x2={padX + gridWidth}
+          y1={padTop + f * fretSpacing}
+          y2={padTop + f * fretSpacing}
+          stroke="#475569"
+          strokeWidth={1.25}
+        />
+      ))}
+
+      {/* Strings + open/muted + finger dots */}
+      {frets.map((fret, idx) => {
+        const x = padX + idx * stringSpacing;
+        return (
+          <g key={idx}>
+            <line
+              x1={x}
+              x2={x}
+              y1={padTop}
+              y2={padTop + gridHeight}
+              stroke="#94a3b8"
+              strokeWidth={instrument === 'guitar' ? 1.8 - idx * 0.16 : 1.4}
+            />
+            {fret === -1 && (
+              <text
+                x={x}
+                y={padTop - 8}
+                textAnchor="middle"
+                fill="#f87171"
+                fontSize="11"
+                fontWeight="700"
+              >
+                ×
+              </text>
+            )}
+            {fret === 0 && (
+              <circle
+                cx={x}
+                cy={padTop - 11}
+                r={4}
+                fill="none"
+                stroke="#94a3b8"
+                strokeWidth={1.6}
+              />
+            )}
+            {fret > 0 && fret <= fretCount && (
+              <g>
+                <circle
+                  cx={x}
+                  cy={padTop + (fret - 0.5) * fretSpacing}
+                  r={7.5}
+                  fill={dotColor}
+                />
+                {fingers[idx] > 0 && (
+                  <text
+                    x={x}
+                    y={padTop + (fret - 0.5) * fretSpacing + 3.5}
+                    textAnchor="middle"
+                    fill="#090f1d"
+                    fontSize="10"
+                    fontWeight="800"
+                  >
+                    {fingers[idx]}
+                  </text>
+                )}
+              </g>
+            )}
+            <text
+              x={x}
+              y={padTop + gridHeight + 15}
+              textAnchor="middle"
+              fill="#94a3b8"
+              fontSize="10"
+              fontWeight="700"
+            >
+              {stringLabels[idx]}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
