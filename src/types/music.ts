@@ -1,4 +1,4 @@
-export type AppMode = 'jam' | 'learn' | 'practice' | 'tuner' | 'lessons' | 'kiosk' | 'controller';
+export type AppMode = 'jam' | 'learn' | 'practice' | 'tuner' | 'lessons' | 'kiosk' | 'controller' | 'companion';
 
 export type Difficulty = 'easy' | 'standard' | 'full';
 
@@ -134,7 +134,17 @@ export interface UserSettings {
   activeInstruments: Record<InstrumentId, boolean>;
 }
 
+export interface LiveJam {
+  detectedKey: string | null;
+  estimatedBpm: number | null;
+  matchedSongTitle: string | null;
+  matchedSongId: string | null;
+  recentNotesText: string;
+  highlightedChord: string | null;
+}
+
 export interface RoomSharedState {
+  liveJam?: LiveJam;
   mode: AppMode;
   songId: string;
   isPlaying: boolean;
@@ -149,6 +159,7 @@ export interface RoomSharedState {
 }
 
 export type RemoteCommand =
+  | { action: 'highlightChord'; chord: string | null }
   | { action: 'selectSong'; songId: string }
   | { action: 'setMode'; mode: AppMode }
   | { action: 'play' }

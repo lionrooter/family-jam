@@ -41,6 +41,10 @@ const SECURITY_HEADERS = {
  */
 /** @type {Map<string, RoomEntry>} */
 const rooms = new Map();
+const stateKeys = [
+  'mode', 'songId', 'isPlaying', 'tempoMultiplier', 'currentBeat', 'backingTrackEnabled',
+  'metronomeEnabled', 'waitForNote', 'loopSectionId', 'harmonyPercent', 'updatedAt', 'liveJam',
+];
 
 function sanitizeRoomCode(raw) {
   if (!raw || typeof raw !== 'string') return null;
@@ -71,14 +75,19 @@ function broadcastRoomPeers(roomCode) {
   const entry = rooms.get(roomCode);
   if (!entry) return;
   let displayCount = 0;
+  let companionCount = 0;
   for (const client of entry.clients) {
     if (client.role === 'display') displayCount++;
+    if (client.role === 'companion') companionCount++;
   }
+  if (!displayCount) entry.lastState = null;
   const payload = JSON.stringify({
     type: 'peers',
     room: roomCode,
     count: entry.clients.size,
+    peerCount: entry.clients.size,
     displayCount,
+    companionCount,
   });
   for (const client of entry.clients) {
     if (client.readyState === WebSocket.OPEN) {
@@ -217,7 +226,7 @@ server.on('upgrade', (req, socket, head) => {
     }
 
     const rawRole = url.searchParams.get('role');
-    const role = rawRole === 'controller' ? 'controller' : 'display';
+    const role = rawRole === 'controller' || rawRole === 'companion' ? rawRole : 'display';
 
     const existing = rooms.get(roomCode);
     if (!existing && rooms.size >= MAX_ROOMS) {
@@ -248,7 +257,7 @@ wss.on('connection', (ws, _req, roomCode, role) => {
       ws.close(1013, 'Server busy');
       return;
     }
-    entry = { clients: new Set(), lastState: null };
+    entry = { clients: new Set(), primaryDisplay: null, lastState: null };
     rooms.set(roomCode, entry);
   }
   if (entry.clients.size >= MAX_PEERS_PER_ROOM) {
@@ -266,6 +275,7 @@ wss.on('connection', (ws, _req, roomCode, role) => {
   });
 
   entry.clients.add(ws);
+  if (role === 'display') entry.primaryDisplay ??= ws;
   broadcastRoomPeers(roomCode);
 
   if (entry.lastState && ws.readyState === WebSocket.OPEN) {
@@ -305,6 +315,7 @@ wss.on('connection', (ws, _req, roomCode, role) => {
       return;
     }
 
+    if (parsed.type === 'state' && ws !== entry.primaryDisplay) return;
     if (!parsed.payload || typeof parsed.payload !== 'object') return;
 
     const msgId = typeof parsed.msgId === 'string' ? parsed.msgId.slice(0, 40) : undefined;
@@ -312,7 +323,9 @@ wss.on('connection', (ws, _req, roomCode, role) => {
       type: parsed.type,
       room: roomCode,
       msgId,
-      payload: parsed.payload,
+      payload: parsed.type === 'state'
+        ? Object.fromEntries(stateKeys.filter(key => Object.hasOwn(parsed.payload, key)).map(key => [key, parsed.payload[key]]))
+        : parsed.payload,
     });
 
     if (parsed.type === 'state') {
@@ -328,6 +341,10 @@ wss.on('connection', (ws, _req, roomCode, role) => {
 
   ws.on('close', () => {
     entry.clients.delete(ws);
+    if (entry.primaryDisplay === ws) {
+      entry.primaryDisplay = [...entry.clients].find(client => client.role === 'display') ?? null;
+      entry.lastState = null;
+    }
     if (entry.clients.size === 0) {
       rooms.delete(roomCode);
     } else {

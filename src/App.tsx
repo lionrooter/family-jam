@@ -12,6 +12,7 @@ import {
   MicOff,
   Monitor,
   Music4,
+  Orbit,
   Piano,
   Radio,
   Smartphone,
@@ -24,6 +25,7 @@ import type {
   AppMode,
   Hand,
   HitFeedback,
+  LiveJam,
   NoteEvent,
   PitchReading,
   RemoteCommand,
@@ -50,7 +52,7 @@ import {
   isValidRoomCode,
   normalizeRoomCode,
   RoomSyncClient,
-  type SyncTransport,
+  type RoomSyncStatus,
 } from './sync/roomSync';
 import {
   loadProgress,
@@ -63,6 +65,7 @@ import { LearnView } from './components/LearnView';
 import { PracticeView } from './components/PracticeView';
 import { TunerView } from './components/TunerView';
 import { KioskView } from './components/KioskView';
+import { ChimeInView, LeadPalette } from './components/ChimeInView';
 import { ControllerView } from './components/ControllerView';
 import { LessonsView } from './components/LessonsView';
 import { SongbookDrawer } from './components/SongbookDrawer';
@@ -122,7 +125,7 @@ const COMPUTER_KEY_TO_MIDI: Record<string, number> = {
 
 const MIC_ANALYSIS_LATENCY_MS = 55;
 
-function parseInitialRoute(): { mode: AppMode; roomCode: string } {
+function parseInitialRoute(): { mode: AppMode; roomCode: string; solo?: boolean } {
   if (typeof window === 'undefined') {
     return { mode: 'jam', roomCode: generateRoomCode() };
   }
@@ -137,8 +140,9 @@ function parseInitialRoute(): { mode: AppMode; roomCode: string } {
     'lessons',
     'kiosk',
     'controller',
+    'companion',
   ];
-  const mode: AppMode = validModes.includes(modeParam as AppMode)
+  const mode: AppMode = modeParam === 'chime-in' ? 'companion' : validModes.includes(modeParam as AppMode)
     ? (modeParam as AppMode)
     : 'jam';
 
@@ -152,7 +156,7 @@ function parseInitialRoute(): { mode: AppMode; roomCode: string } {
       : generateRoomCode();
   window.sessionStorage.setItem('family-jam:room', roomCode);
 
-  return { mode, roomCode };
+  return { mode, roomCode, solo: mode === 'companion' && !queryRoom };
 }
 
 const MODE_NAV: Array<{
@@ -166,6 +170,7 @@ const MODE_NAV: Array<{
   { id: 'tuner', label: 'Tuner', icon: Waves },
   { id: 'lessons', label: 'Lessons', icon: ClipboardList },
   { id: 'kiosk', label: 'Kiosk', icon: Monitor },
+  { id: 'companion', label: 'Chime In', icon: Orbit },
   { id: 'controller', label: 'Remote', icon: Smartphone },
 ];
 
@@ -197,6 +202,7 @@ export const App: React.FC = () => {
   const [autoRecordState, setAutoRecordState] = useState<AutoRecordState>('disarmed');
   const [autoRecordSilenceSec, setAutoRecordSilenceSec] = useState<number | null>(null);
   const [recentPlayedNotes, setRecentPlayedNotes] = useState<PlayedNoteEvent[]>([]);
+  const [liveStart, setLiveStart] = useState(0);
   const [savedSessions, setSavedSessions] = useState<SavedPracticeSession[]>([]);
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [hasUnsavedClip, setHasUnsavedClip] = useState(false);
@@ -234,7 +240,9 @@ export const App: React.FC = () => {
   const [songbookOpen, setSongbookOpen] = useState(false);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState('');
+  const [pairInstrument, setPairInstrument] = useState('ukulele');
+  const [highlightedChord, setHighlightedChord] = useState<string | null>(null);
   const [dismissedMicAlert, setDismissedMicAlert] = useState(false);
 
   const [pitch, setPitch] = useState<PitchReading | null>(null);
@@ -250,11 +258,9 @@ export const App: React.FC = () => {
     devices: [],
     message: 'Checking Web MIDI…',
   });
-  const [syncStatus, setSyncStatus] = useState<{
-    transport: SyncTransport;
-    peerCount: number;
-    displayCount: number;
-  }>({ transport: 'connecting', peerCount: 1, displayCount: initial.mode === 'controller' ? 0 : 1 });
+  const [syncStatus, setSyncStatus] = useState<RoomSyncStatus>({
+    roomCode, transport: 'connecting', peerCount: 1, displayCount: 0, companionCount: 0,
+  });
   const [remoteSnapshot, setRemoteSnapshot] = useState<RoomSharedState | null>(null);
 
   const pairDialogRef = useRef<HTMLDivElement | null>(null);
@@ -278,13 +284,26 @@ export const App: React.FC = () => {
   }, [song.notes, handFilter]);
 
   const learnSteps = useMemo(() => buildLearnSteps(learnNotes), [learnNotes]);
-  const coachAnalysis = useMemo(
-    () => (mode === 'lessons' ? analyzePracticeNotes(recentPlayedNotes) : analyzePracticeNotes([])),
-    [mode, recentPlayedNotes]
+  const liveAnalysis = useMemo(
+    () => analyzePracticeNotes(recentPlayedNotes.slice(-24).filter(note => note.timestampMs >= liveStart)),
+    [recentPlayedNotes, liveStart]
   );
+  const coachAnalysis = useMemo(
+    () => mode === 'lessons' ? analyzePracticeNotes(recentPlayedNotes) : liveAnalysis,
+    [mode, recentPlayedNotes, liveAnalysis]
+  );
+  const liveJam = useMemo<LiveJam>(() => ({
+    detectedKey: liveAnalysis.detectedKey?.keyName ?? null,
+    estimatedBpm: liveAnalysis.estimatedBpm,
+    matchedSongTitle: liveAnalysis.topMatch?.fingerprint.title ?? null,
+    matchedSongId: liveAnalysis.topMatch?.fingerprint.songId ?? null,
+    recentNotesText: liveAnalysis.recentNotesText,
+    highlightedChord,
+  }), [liveAnalysis, highlightedChord]);
 
   // Refs for RAF audio-clock loop and non-stale handlers
   const beatRef = useRef(0);
+  const displayedBeatRef = useRef(0);
   const isPlayingRef = useRef(false);
   const lastAudioTimeRef = useRef<number | null>(null);
   const lastStrumBeatRef = useRef(-1);
@@ -444,6 +463,7 @@ export const App: React.FC = () => {
 
   const resetPlayback = useCallback((targetBeat = 0, keepPlaying = false) => {
     beatRef.current = targetBeat;
+    displayedBeatRef.current = targetBeat;
     setCurrentBeat(targetBeat);
     lastAudioTimeRef.current = null;
     lastStrumBeatRef.current = Math.floor(targetBeat) - 1;
@@ -464,6 +484,8 @@ export const App: React.FC = () => {
 
   const handleSelectSong = useCallback(
     (nextSongId: string) => {
+      setLiveStart(Date.now());
+      setHighlightedChord(null);
       setSongId(nextSongId);
       setLoopSectionId(null);
       resetPlayback(0, false);
@@ -475,7 +497,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const url = new URL(window.location.href);
-    url.pathname = mode === 'jam' ? '/' : `/${mode}`;
+    url.pathname = mode === 'jam' ? '/' : mode === 'companion' ? '/chime-in' : `/${mode}`;
     url.searchParams.set('room', roomCode);
     url.searchParams.delete('mode');
     window.history.replaceState({}, '', url.toString());
@@ -499,6 +521,11 @@ export const App: React.FC = () => {
       });
 
       const noteEvent: PlayedNoteEvent = { midi, timestampMs: nowMs, source };
+      const previousNote = recentPlayedNotesRef.current.at(-1);
+      if (previousNote && nowMs - previousNote.timestampMs > 8000) {
+        setLiveStart(nowMs);
+        setHighlightedChord(null);
+      }
       setRecentPlayedNotes((prev) => {
         const next = [...prev, noteEvent];
         return next.length > 80 ? next.slice(-80) : next;
@@ -745,6 +772,7 @@ export const App: React.FC = () => {
       }
 
       const displayBeat = Math.max(0, beatRef.current - totalLatencySec * beatsPerSec);
+      displayedBeatRef.current = displayBeat;
       setCurrentBeat(displayBeat);
 
       const wholeBeat = Math.floor(beatRef.current);
@@ -804,6 +832,7 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         modalOpenRef.current ||
+        e.target instanceof HTMLSelectElement ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         e.metaKey ||
@@ -1145,8 +1174,11 @@ export const App: React.FC = () => {
   // Room Sync (WebSocket + BroadcastChannel)
   const handleRemoteCommand = useCallback(
     (cmd: RemoteCommand) => {
-      if (modeRef.current === 'controller') return;
+      if (modeRef.current === 'controller' || modeRef.current === 'companion') return;
       switch (cmd.action) {
+        case 'highlightChord':
+          setHighlightedChord(cmd.chord);
+          break;
         case 'selectSong':
           handleSelectSong(cmd.songId);
           break;
@@ -1184,17 +1216,18 @@ export const App: React.FC = () => {
     [ensureAudioUnlocked, handleSelectSong, resetPlayback, updateSettings]
   );
 
-  const syncRole = mode === 'controller' ? 'controller' : 'display';
+  const syncRole = mode === 'controller' || mode === 'companion' ? mode : 'display';
 
   useEffect(() => {
     setRemoteSnapshot(null);
+    setHighlightedChord(null);
+    if (syncRole !== 'display') setIsPlaying(false);
     const client = new RoomSyncClient(roomCode, syncRole, {
-      onState: (shared) => {
-        setRemoteSnapshot(shared);
-      },
+      onState: setRemoteSnapshot,
       onCommand: handleRemoteCommand,
-      onStatus: ({ transport, peerCount, displayCount }) => {
-        setSyncStatus({ transport, peerCount, displayCount });
+      onStatus: status => {
+        setSyncStatus(status);
+        if (!status.displayCount) setRemoteSnapshot(null);
       },
     });
     syncRef.current = client;
@@ -1204,14 +1237,18 @@ export const App: React.FC = () => {
     };
   }, [roomCode, syncRole, handleRemoteCommand]);
 
-  // Publish canonical display state ONLY on discrete state changes (never on every beat tick)
+  const pausedBeat = isPlaying ? 0 : currentBeat;
+  useEffect(() => {
+    if (!isPlaying) displayedBeatRef.current = pausedBeat;
+  }, [isPlaying, pausedBeat]);
+  const activeChordId = song.chords.find(c => currentBeat < c.startBeat + c.durationBeats)?.id;
   const discreteDisplayState: RoomSharedState = useMemo(
     () => ({
       mode,
       songId,
       isPlaying,
       tempoMultiplier: settings.tempoMultiplier,
-      currentBeat: 0,
+      currentBeat: pausedBeat,
       backingTrackEnabled: settings.backingTrackEnabled,
       metronomeEnabled: settings.metronomeEnabled,
       waitForNote: settings.waitForNote,
@@ -1229,13 +1266,37 @@ export const App: React.FC = () => {
       settings.waitForNote,
       loopSectionId,
       score.harmonyPercent,
+      pausedBeat,
     ]
   );
 
+  const latestJam = useRef(liveJam);
+  const pendingJam = useRef<number | undefined>(undefined);
+  const publish = useCallback(() => {
+    window.clearTimeout(pendingJam.current);
+    syncRef.current?.publishState({
+      ...discreteDisplayState,
+      liveJam: latestJam.current,
+      currentBeat: isPlaying ? displayedBeatRef.current : pausedBeat,
+      updatedAt: Date.now(),
+    });
+  }, [discreteDisplayState, isPlaying, pausedBeat]);
+
   useEffect(() => {
-    if (mode === 'controller') return;
-    syncRef.current?.publishState(discreteDisplayState);
-  }, [mode, discreteDisplayState, syncStatus.peerCount]);
+    latestJam.current = liveJam;
+    if (syncRole !== 'display') return;
+    pendingJam.current = window.setTimeout(publish, 150);
+    return () => window.clearTimeout(pendingJam.current);
+  }, [liveJam, publish, syncRole]);
+
+  useEffect(() => {
+    if (syncRole !== 'display') return;
+    publish();
+    if (!isPlaying) return;
+    const interval = window.setInterval(publish, 500);
+    return () => window.clearInterval(interval);
+  }, [syncRole, roomCode, publish, activeChordId, isPlaying, highlightedChord,
+    syncStatus.peerCount, syncStatus.transport]);
 
   const sendControllerCommand = useCallback((cmd: RemoteCommand) => {
     syncRef.current?.sendCommand(cmd);
@@ -1339,13 +1400,17 @@ export const App: React.FC = () => {
       ? `${window.location.origin}/controller?room=${encodeURIComponent(roomCode)}`
       : `/controller?room=${roomCode}`;
 
-  const copyControllerUrl = async () => {
+  const companionUrl = `${typeof window !== 'undefined' ? window.location.origin : ''}/chime-in?room=${encodeURIComponent(roomCode)}&instrument=${encodeURIComponent(pairInstrument)}`;
+  const copyRoomUrl = async (url: string) => {
     try {
-      await navigator.clipboard.writeText(controllerUrl);
-      setCopiedUrl(true);
-      window.setTimeout(() => setCopiedUrl(false), 2000);
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      window.setTimeout(() => setCopiedUrl(''), 2000);
     } catch {
-      // Clipboard may be restricted in headless contexts
+      const link = pairDialogRef.current?.querySelector(url === companionUrl ? 'a' : 'input');
+      if (link instanceof HTMLInputElement) link.select();
+      else if (link) window.getSelection()?.selectAllChildren(link);
+      setCopiedUrl('manual');
     }
   };
 
@@ -1415,7 +1480,7 @@ export const App: React.FC = () => {
               <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-orange-500 text-slate-950 shadow-lg shadow-amber-500/20 sm:h-10 sm:w-10">
                 <Music4 className="h-5 w-5" />
               </div>
-              <div className="hidden leading-tight sm:block">
+              <div className="hidden whitespace-nowrap leading-tight min-[1150px]:block">
                 <div className="text-sm font-black tracking-tight text-white sm:text-base">
                   Family Jam
                 </div>
@@ -1424,8 +1489,8 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              {/* Mobile single-button mode menu (< md) */}
-              <div className="relative md:hidden">
+              {/* Mobile single-button mode menu (< lg) */}
+              <div className="relative lg:hidden">
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen((v) => !v)}
@@ -1470,8 +1535,8 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Desktop & iPad Mode Tabs (>= md, all >=44px touch targets) */}
-            <nav aria-label="Primary app modes" className="hidden items-center gap-1 md:flex">
+            {/* Desktop & iPad Mode Tabs (>= lg, all >=44px touch targets) */}
+            <nav aria-label="Primary app modes" className="hidden items-center gap-1 lg:flex">
               {MODE_NAV.map((item) => {
                 const Icon = item.icon;
                 const active = mode === item.id;
@@ -1482,7 +1547,7 @@ export const App: React.FC = () => {
                     data-testid={`nav-mode-${item.id}`}
                     aria-current={active ? 'page' : undefined}
                     onClick={() => setMode(item.id)}
-                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 lg:px-3 ${
+                    className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 min-[1400px]:px-2.5 ${
                       active
                         ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
                         : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -1520,7 +1585,7 @@ export const App: React.FC = () => {
                     className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400/15 px-3 py-2 text-xs font-extrabold text-amber-200 hover:bg-amber-400/25"
                   >
                     <Radio className="h-3.5 w-3.5" />
-                    <span className="hidden lg:inline">Auto-Rec Armed</span>
+                    <span className="hidden min-[1500px]:inline">Auto-Rec Armed</span>
                   </button>
                 )}
 
@@ -1529,14 +1594,14 @@ export const App: React.FC = () => {
                 onClick={() => void ensureAudioUnlocked()}
                 data-testid="audio-unlock-btn"
                 title={audioUnlocked ? 'Web Audio engine unlocked' : 'Tap to unlock iPad/browser audio'}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold ${
                   audioUnlocked
                     ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                     : 'border-amber-400/60 bg-amber-400/15 text-amber-200'
                 }`}
               >
                 {audioUnlocked ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                <span className="hidden xl:inline">{audioUnlocked ? 'Sound Ready' : 'Enable Sound'}</span>
+                <span className="hidden 2xl:inline">{audioUnlocked ? 'Sound Ready' : 'Enable Sound'}</span>
               </button>
 
               <button
@@ -1549,7 +1614,7 @@ export const App: React.FC = () => {
                     ? 'Pitch mic locked while Lesson Recorder is active'
                     : micState.message
                 }
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-50 ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold disabled:opacity-50 ${
                   isMicActive
                     ? 'border-rose-400 bg-rose-500/20 text-rose-200'
                     : hasMicError
@@ -1558,7 +1623,7 @@ export const App: React.FC = () => {
                 }`}
               >
                 {isMicActive ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-                <span className="hidden xl:inline">
+                <span className="hidden 2xl:inline">
                   {isMicStarting ? 'Starting…' : isMicActive ? 'Mic On' : 'Mic'}
                 </span>
               </button>
@@ -1566,7 +1631,7 @@ export const App: React.FC = () => {
               <div
                 title={midiState.message}
                 data-testid="midi-status-badge"
-                className={`hidden min-h-[44px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold xl:inline-flex ${
+                className={`hidden min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold 2xl:inline-flex ${
                   midiState.status === 'connected'
                     ? 'border-sky-400/50 bg-sky-500/15 text-sky-200'
                     : midiState.status === 'denied'
@@ -1582,10 +1647,11 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => setPairModalOpen(true)}
                 data-testid="pair-room-btn"
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-bold text-sky-300 hover:bg-slate-800"
+                aria-label={`Pair room ${roomCode}`}
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-bold text-sky-300 hover:bg-slate-800"
               >
                 <Radio className="h-4 w-4" />
-                <span>{roomCode}</span>
+                <span className={roomCode.length > 7 ? 'hidden sm:inline' : ''}>{roomCode}</span>
               </button>
             </div>
           </div>
@@ -1627,6 +1693,13 @@ export const App: React.FC = () => {
 
       {/* Main Content Workspace */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-3 sm:px-5 sm:py-4">
+        {syncRole === 'display' && syncStatus.companionCount > 0 && (
+          <LeadPalette liveJam={liveJam} onHighlight={setHighlightedChord} />
+        )}
+        {mode === 'companion' && (
+          <ChimeInView roomCode={roomCode} snapshot={syncStatus.displayCount ? remoteSnapshot : null}
+            send={sendControllerCommand} solo={Boolean(initial.solo)} localJam={liveJam} />
+        )}
         {mode === 'jam' && (
           <FamilyJamView
             song={song}
@@ -1809,7 +1882,7 @@ export const App: React.FC = () => {
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="Pair remote controller"
+          aria-label="Pair a second screen"
           data-testid="pair-modal"
           onClick={(e) => {
             if (e.target === e.currentTarget) setPairModalOpen(false);
@@ -1817,10 +1890,10 @@ export const App: React.FC = () => {
         >
           <div
             ref={pairDialogRef}
-            className="w-full max-w-md rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+            className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-black text-white">Pair Remote Controller</h2>
+              <h2 className="text-lg font-black text-white">Pair a Second Screen</h2>
               <button
                 ref={pairCloseBtnRef}
                 type="button"
@@ -1844,7 +1917,7 @@ export const App: React.FC = () => {
                   : syncStatus.transport}
                 )
               </div>
-              <div className="mt-1 text-3xl font-black tracking-[0.2em] text-amber-300">
+              <div className="mt-1 text-xl font-black tracking-widest text-amber-300 sm:text-3xl">
                 {roomCode}
               </div>
             </div>
@@ -1855,18 +1928,44 @@ export const App: React.FC = () => {
                 readOnly
                 value={controllerUrl}
                 aria-label="Remote controller link"
-                className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300"
+                className="min-h-[44px] min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-300"
               />
               <button
                 type="button"
-                onClick={() => void copyControllerUrl()}
+                onClick={() => void copyRoomUrl(controllerUrl)}
                 className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-black text-slate-950 hover:bg-amber-300"
               >
-                {copiedUrl ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
-                {copiedUrl ? 'Copied' : 'Copy'}
+                {copiedUrl === controllerUrl ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copiedUrl === controllerUrl ? 'Copied' : 'Copy'}
               </button>
             </div>
 
+            <div className="mt-4 space-y-2 border-t border-slate-700 pt-3 text-sm">
+              <label className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                Chime-In 2nd Screen URL
+                <select className="min-h-[44px] rounded-xl border border-slate-600 bg-slate-950 px-2"
+                  value={pairInstrument} onChange={event => setPairInstrument(event.target.value)}>
+                  <option value="ukulele">Ukulele</option>
+                  <option value="guitar">Guitar</option>
+                  <option value="piano">Piano</option>
+                  <option value="vocals">Vocals</option>
+                </select>
+              </label>
+              <div className="flex items-center gap-2">
+                <a href={companionUrl} target="_blank" rel="noopener noreferrer" data-testid="pair-companion-link"
+                  className="flex min-h-[44px] min-w-0 flex-1 items-center break-all text-xs text-sky-200 underline">
+                  {companionUrl}
+                </a>
+                <button type="button" onClick={() => void copyRoomUrl(companionUrl)}
+                  className="min-h-[44px] rounded-xl bg-sky-200 px-3 text-xs font-black text-slate-950">
+                  {copiedUrl === companionUrl ? 'Copied' : 'Copy Link'}
+                </button>
+              </div>
+            </div>
+
+            {copiedUrl === 'manual' && (
+              <p role="status" className="mt-2 text-xs text-amber-200">Clipboard unavailable. Copy the selected link manually.</p>
+            )}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
               <span>Zero sign-in · Ephemeral local-network room</span>
               <button

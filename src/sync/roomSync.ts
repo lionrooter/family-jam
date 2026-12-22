@@ -1,13 +1,16 @@
-import type { AppMode, RemoteCommand, RoomSharedState } from '../types/music';
+import { CHORD_LIBRARY } from '../data/chords';
+import { MELODY_CATALOG } from '../engine/melodyCoach';
+import type { AppMode, LiveJam, RemoteCommand, RoomSharedState } from '../types/music';
 import { SONGS } from '../data/songs';
 
 export type SyncTransport = 'websocket' | 'broadcast' | 'connecting' | 'offline';
-export type SyncRole = 'display' | 'controller';
+export type SyncRole = 'display' | 'controller' | 'companion';
 
 export interface RoomSyncStatus {
   transport: SyncTransport;
   peerCount: number;
   displayCount: number;
+  companionCount: number;
   roomCode: string;
 }
 
@@ -24,7 +27,6 @@ const VALID_MODES = new Set<AppMode>([
   'tuner',
   'lessons',
   'kiosk',
-  'controller',
 ]);
 const VALID_SONG_IDS = new Set(SONGS.map((s) => s.id));
 const ROOM_CODE_RE = /^[A-Z0-9]{3,12}$/;
@@ -48,10 +50,35 @@ export function generateRoomCode(): string {
   return code;
 }
 
-function validateCommand(raw: unknown): RemoteCommand | null {
+function isChord(value: unknown): value is string {
+  return typeof value === 'string' && Object.hasOwn(CHORD_LIBRARY, value);
+}
+
+function validateLiveJam(raw: unknown): LiveJam | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const { detectedKey, estimatedBpm, matchedSongId, matchedSongTitle, recentNotesText, highlightedChord } =
+    raw as Record<string, unknown>;
+  const match = MELODY_CATALOG.find(m => m.title === matchedSongTitle &&
+    (matchedSongId === null || m.songId === matchedSongId));
+  return {
+    detectedKey: typeof detectedKey === 'string' && /^[A-G][#b]? (Major|Minor)$/.test(detectedKey)
+      ? detectedKey : null,
+    estimatedBpm: typeof estimatedBpm === 'number' && estimatedBpm >= 40 && estimatedBpm <= 180
+      ? Math.round(estimatedBpm) : null,
+    matchedSongId: match?.songId ?? null,
+    matchedSongTitle: match?.title ?? null,
+    recentNotesText: typeof recentNotesText === 'string' &&
+      /^[A-G]#?-?\d{1,2}( · [A-G]#?-?\d{1,2}){0,11}$/.test(recentNotesText) ? recentNotesText : '',
+    highlightedChord: isChord(highlightedChord) ? highlightedChord : null,
+  };
+}
+
+export function validateCommand(raw: unknown): RemoteCommand | null {
   if (!raw || typeof raw !== 'object') return null;
   const c = raw as Record<string, unknown>;
   switch (c.action) {
+    case 'highlightChord':
+      return c.chord === null || isChord(c.chord) ? { action: 'highlightChord', chord: c.chord } : null;
     case 'play':
     case 'pause':
     case 'restart':
@@ -94,7 +121,7 @@ function validateCommand(raw: unknown): RemoteCommand | null {
   }
 }
 
-function validateSharedState(raw: unknown): RoomSharedState | null {
+export function validateSharedState(raw: unknown): RoomSharedState | null {
   if (!raw || typeof raw !== 'object') return null;
   const s = raw as Record<string, unknown>;
   if (typeof s.mode !== 'string' || !VALID_MODES.has(s.mode as AppMode)) return null;
@@ -103,6 +130,7 @@ function validateSharedState(raw: unknown): RoomSharedState | null {
   if (typeof s.tempoMultiplier !== 'number' || !Number.isFinite(s.tempoMultiplier)) return null;
 
   return {
+    liveJam: validateLiveJam(s.liveJam),
     mode: s.mode as AppMode,
     songId: s.songId,
     isPlaying: s.isPlaying,
@@ -135,6 +163,7 @@ export class RoomSyncClient {
   private transport: SyncTransport = 'connecting';
   private peerCount = 1;
   private displayCount = 0;
+  private companionCount = 0;
   private seenMsgIds: string[] = [];
   private seenSet = new Set<string>();
   private seq = 0;
@@ -144,6 +173,7 @@ export class RoomSyncClient {
     this.roomCode = normalizeRoomCode(roomCode);
     this.role = role;
     this.displayCount = role === 'display' ? 1 : 0;
+    this.companionCount = role === 'companion' ? 1 : 0;
     this.callbacks = callbacks;
     this.start();
   }
@@ -169,6 +199,7 @@ export class RoomSyncClient {
       transport: this.transport,
       peerCount: this.peerCount,
       displayCount: this.displayCount,
+      companionCount: this.companionCount,
       roomCode: this.roomCode,
     });
   }
@@ -178,6 +209,7 @@ export class RoomSyncClient {
       try {
         this.channel = new BroadcastChannel(`family-jam-room-${this.roomCode}`);
         this.channel.onmessage = (event) => {
+          if (event.data?.type === 'state' && this.transport === 'websocket') return;
           this.handleIncoming(event.data);
         };
       } catch {
@@ -231,6 +263,7 @@ export class RoomSyncClient {
         this.transport = this.channel ? 'broadcast' : 'offline';
         this.peerCount = 1;
         this.displayCount = this.role === 'display' ? 1 : 0;
+        this.companionCount = this.role === 'companion' ? 1 : 0;
         this.emitStatus();
         this.reconnectTimer = window.setTimeout(() => this.connectWebSocket(), 3500);
       };
@@ -245,7 +278,7 @@ export class RoomSyncClient {
   }
 
   private handleIncoming(msg: unknown): void {
-    if (!msg || typeof msg !== 'object') return;
+    if (this.destroyed || !msg || typeof msg !== 'object') return;
     const record = msg as Record<string, unknown>;
 
     if (typeof record.msgId === 'string' && !this.rememberMsgId(record.msgId)) {
@@ -254,14 +287,15 @@ export class RoomSyncClient {
 
     if (record.type === 'peers' && typeof record.count === 'number') {
       this.peerCount = record.count;
+      if (typeof record.companionCount === 'number') this.companionCount = record.companionCount;
       if (typeof record.displayCount === 'number') {
         this.displayCount = record.displayCount;
       }
       this.emitStatus();
-    } else if (record.type === 'state') {
+    } else if (record.type === 'state' && this.role !== 'display') {
       const valid = validateSharedState(record.payload);
       if (valid) {
-        if (this.displayCount === 0) {
+        if (this.displayCount === 0 && this.transport === 'broadcast') {
           this.displayCount = 1;
           this.emitStatus();
         }
@@ -276,6 +310,7 @@ export class RoomSyncClient {
   }
 
   publishState(state: RoomSharedState): void {
+    if (this.role !== 'display') return;
     const msgId = this.nextMsgId();
     this.rememberMsgId(msgId);
     const packet = { type: 'state', room: this.roomCode, msgId, payload: state };

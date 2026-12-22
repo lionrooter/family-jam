@@ -390,3 +390,137 @@ test.describe('Family Jam E2E & Multi-Viewport Verification', () => {
     await phoneCtx.close();
   });
 });
+
+test('Chime In follows a live WebSocket display with local parts and shared highlights', async ({ browser }) => {
+  ensureScreenshotDir();
+  const ipad = { width: 1180, height: 820 };
+  const mobile = { width: 390, height: 844 };
+  const desktop = { width: 1440, height: 900 };
+  const lead = await browser.newPage({ viewport: ipad, hasTouch: true });
+  const companion = await browser.newPage({ viewport: ipad, hasTouch: true });
+  const errors: string[] = [];
+  for (const page of [lead, companion]) {
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  }
+  const checkLayout = async (page: typeof lead) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+    expect(await page.locator('header').evaluate(header => header.clientHeight)).toBeLessThanOrEqual(64);
+    expect(await page.locator('header button:visible, main [data-testid="chime-in-view"] :is(button,select):visible')
+      .evaluateAll(elements => elements.filter(e => e.getBoundingClientRect().height < 44 || e.scrollWidth > e.clientWidth + 1)
+        .map(e => e.textContent))).toEqual([]);
+  };
+
+  await lead.goto('/?room=CHIME4&e2e=1');
+  await lead.getByTestId('open-songbook-btn').click();
+  await lead.getByTestId('songbook-item-starlight-orbit').click();
+  await lead.getByTestId('pair-room-btn').click();
+  await lead.getByLabel('Chime-In 2nd Screen URL').selectOption('piano');
+  await expect(lead.getByTestId('pair-companion-link')).toHaveAttribute('href', /chime-in\?room=CHIME4&instrument=piano$/);
+  await lead.keyboard.press('Escape');
+  await companion.goto('/chime-in?room=CHIME4&instrument=ukulele&e2e=1');
+  const view = companion.getByTestId('chime-in-view');
+  await expect(view.getByTestId('chime-sync')).toHaveText('Synced with Lead Screen (Room CHIME4)');
+  await expect(view.getByRole('heading', { name: 'Starlight Orbit' })).toBeVisible();
+  await expect(view.getByTestId('chord-now').getByRole('img', { name: 'ukulele chord diagram for F Major' })).toBeVisible();
+  await expect(view.getByTestId('next-chord').getByRole('img', { name: /G Major/ })).toBeVisible();
+  await checkLayout(lead);
+  await checkLayout(companion);
+  await companion.screenshot({ path: path.join(SCREENSHOT_DIR, '12-ipad-1180x820-chime-in-ukulele.png') });
+  const before = await lead.evaluate(() => JSON.stringify(localStorage));
+  await view.getByRole('button', { name: 'Guitar' }).click();
+  await view.getByRole('button', { name: 'Standard' }).click();
+  await expect(view.getByTestId('chord-now').getByRole('img', { name: /guitar chord diagram/ })).toBeVisible();
+  await expect(view).toContainText('Gentle arpeggio');
+  await expect(lead.getByTestId('chord-card-ukulele')).toBeVisible();
+  await expect(lead.getByTestId('family-jam-view')).toContainText('Starlight Orbit');
+  expect(await lead.evaluate(() => JSON.stringify(localStorage))).toEqual(before);
+  await view.getByRole('button', { name: 'Ukulele' }).click();
+  await view.getByRole('button', { name: 'Easy' }).click();
+  await lead.getByTestId('play-pause-btn').click();
+  await expect(view.getByTestId('beat-pulse').locator('[aria-current]')).toHaveText('2');
+  await expect(view.getByTestId('chord-now').getByRole('img', { name: /G Major/ })).toBeVisible();
+  await view.getByRole('button', { name: 'Pause lead song' }).click();
+  await expect(view.getByRole('button', { name: 'Play lead song' })).toBeVisible();
+  await lead.getByTestId('restart-btn').click();
+  await expect(view.getByTestId('chord-now').getByRole('img', { name: /F Major/ })).toBeVisible();
+  await companion.setViewportSize(desktop);
+  await checkLayout(companion);
+  await companion.setViewportSize(mobile);
+  await checkLayout(companion);
+  await lead.evaluate(() => {
+    const w = window as unknown as { __familyJamTest: { triggerMidiNote: (m: number) => void } };
+    [69, 76, 69, 76, 71, 76, 72, 76, 74, 76].forEach(midi => w.__familyJamTest.triggerMidiNote(midi));
+  });
+  await expect(view.getByTestId('detected-key')).toContainText('A Minor');
+  for (const symbol of ['Am', 'F', 'C', 'G']) await expect(view.getByTestId('fit-chord-' + symbol)).toBeVisible();
+  await view.getByTestId('fit-chord-F').click();
+  await expect(lead.getByTestId('fit-chord-F')).toHaveAttribute('aria-pressed', 'true');
+  await lead.getByTestId('fit-chord-C').click();
+  await expect(view.getByTestId('fit-chord-C')).toHaveAttribute('aria-pressed', 'true');
+  await expect(view.getByRole('img', { name: 'ukulele chord diagram for C Major' })).toBeVisible();
+  await checkLayout(companion);
+  await companion.screenshot({ path: path.join(SCREENSHOT_DIR, '13-mobile-390x844-chime-in-fitin.png'), fullPage: false });
+  await lead.getByTestId('open-songbook-btn').click();
+  await lead.getByTestId('songbook-item-when-the-saints').click();
+  await expect(view.getByRole('heading', { name: 'When the Saints Go Marching In' })).toBeVisible();
+  await expect(view.getByTestId('beat-pulse').locator('span')).toHaveCount(4);
+  await view.getByRole('button', { name: 'Piano' }).click();
+  await expect(view.getByTestId('chord-now')).toContainText('C · E · G');
+  await view.getByRole('button', { name: 'Vocals' }).click();
+  await expect(view.getByTestId('chord-now')).toContainText('Oh, when the saints');
+  await checkLayout(companion);
+  const remote = await browser.newPage({ viewport: mobile });
+  await remote.goto('/controller?room=CHIME4&e2e=1');
+  await expect(remote.getByTestId('controller-sync-status')).toContainText('Synced (3)');
+  await lead.close();
+  await expect(view.getByTestId('chime-sync')).toContainText('Waiting for Lead Screen');
+  await expect(remote.getByTestId('controller-sync-status')).toContainText('Waiting for Display');
+  await view.getByLabel('Quick key').selectOption('D Major');
+  await expect(view.getByTestId('fit-chord-A7')).toBeVisible();
+  await view.getByTestId('fit-chord-A7').click();
+  await expect(view.getByTestId('chord-now')).toContainText('A7');
+  expect(errors).toEqual([]);
+  await remote.close();
+  await companion.close();
+});
+
+test('Solo Preview works by keyboard without a room or microphone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/chime-in?instrument=guitar&e2e=1');
+  await expect(page.getByTestId('chime-sync')).toContainText('Solo Preview');
+  await page.getByLabel('Quick key').selectOption('G Major');
+  const chord = page.getByTestId('fit-chord-Em');
+  await chord.focus();
+  await page.keyboard.press('Enter');
+  await expect(chord).toBeFocused();
+  await expect(chord).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('img', { name: 'guitar chord diagram for E Minor' })).toBeVisible();
+  await page.getByRole('button', { name: 'Follow Lead Song' }).click();
+  await expect(page.getByTestId('beat-pulse')).toBeVisible();
+  await page.getByRole('button', { name: /Live Fit-In/ }).click();
+  await expect(page.getByTestId('live-fit-in')).toBeVisible();
+});
+
+test('Practice log download includes only saved session summaries', async ({ page }) => {
+  await page.goto('/lessons?e2e=1');
+  await expect(page.getByTestId('saved-sessions-empty')).toBeVisible();
+  const button = page.getByRole('button', { name: 'Export Practice Log JSON' });
+  await expect(button).toHaveCount(0);
+  const summary = { createdAt: '2026-01-02T12:00:00Z', durationSec: 75, detectedSongTitle: 'Starlight Orbit',
+    studentLabel: 'Student 1', detectedKey: 'A Minor', noteCount: 30, coachingBullets: ['Count to three.'] };
+  await page.evaluate(data => new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open('family-jam-sessions-v1');
+    req.onsuccess = () => {
+      const tx = req.result.transaction('sessions', 'readwrite');
+      tx.objectStore('sessions').put({ ...data, id: 'test-session', markers: [], audioBlob: new Blob(['test']) });
+      tx.oncomplete = () => { req.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  }), summary);
+  await page.reload();
+  const download = page.waitForEvent('download');
+  await button.click();
+  const file = await download;
+  expect(JSON.parse(fs.readFileSync(await file.path(), 'utf8'))).toEqual({ version: 1, sessions: [summary] });
+});

@@ -103,6 +103,23 @@ export const CHORD_LIBRARY: Record<string, ChordDefinition> = {
       midiVoicing: [69, 62, 65, 69],
     },
   },
+  Em7: {
+    symbol: 'Em7',
+    name: 'E Minor 7',
+    bassMidi: 40,
+    guitar: {
+      symbol: 'Em7',
+      frets: [0, 2, 2, 0, 3, 0],
+      fingers: [0, 1, 2, 0, 3, 0],
+      midiVoicing: [40, 47, 52, 55, 62, 64],
+    },
+    ukulele: {
+      symbol: 'Em7',
+      frets: [0, 2, 0, 2],
+      fingers: [0, 1, 0, 2],
+      midiVoicing: [67, 62, 64, 71],
+    },
+  },
   Em: {
     symbol: 'Em',
     name: 'E Minor',

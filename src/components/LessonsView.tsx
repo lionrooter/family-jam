@@ -142,6 +142,24 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
     a.click();
   };
 
+  const downloadPracticeLog = () => {
+    const sessions = savedSessions.map(session => ({
+      createdAt: session.createdAt,
+      durationSec: session.durationSec,
+      studentLabel: session.studentLabel,
+      detectedSongTitle: session.detectedSongTitle,
+      detectedKey: session.detectedKey,
+      noteCount: session.noteCount,
+      coachingBullets: session.coachingBullets,
+    }));
+    const blob = new Blob([JSON.stringify({ version: 1, sessions }, null, 2)], { type: 'application/json' });
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = `practice-log-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  };
+
   const downloadMarkers = () => {
     const payload = {
       version: 1,
@@ -1031,6 +1049,13 @@ export const LessonsView: React.FC<LessonsViewProps> = ({
               <History className="h-4 w-4" />
               Recent Recorded Practice Sessions ({savedSessions.length}/{MAX_SAVED_SESSIONS} on this device)
             </div>
+            {savedSessions.length > 0 && (
+              <button type="button" onClick={downloadPracticeLog}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-sky-200 px-3 text-xs font-bold text-slate-950 hover:bg-sky-100">
+                <Download className="h-4 w-4" />
+                Export Practice Log JSON
+              </button>
+            )}
           </div>
 
           {archiveError && (
