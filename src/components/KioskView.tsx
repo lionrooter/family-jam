@@ -455,7 +455,7 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
   );
 
   return (
-    <div className="space-y-3">
+    <div className="flex flex-1 flex-col gap-3">
       <section className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-2">
         <div className="min-w-0 flex-1 basis-40 sm:basis-72">
           <h1 className="truncate text-xl font-bold text-slate-300">
@@ -486,8 +486,8 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
         </div>
       </section>
 
-      {/* C3 to C6. The canvas takes the height left over, so the keys always clear the button bar. */}
-      <div>
+      {/* C3 to C6. The notes take the height left over, so the keys clear the button bar. */}
+      <div className="flex flex-1 flex-col">
         <FallingNotesCanvas
           notes={filteredNotes}
           currentBeat={currentBeat}
@@ -499,7 +499,7 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
           showFingerNumbers
           kioskMode
           timeSignatureTop={song.timeSignature[0]}
-          heightClass="h-[clamp(8rem,calc(100dvh-42rem),36rem)] sm:h-[clamp(10rem,calc(100dvh-37rem),36rem)]"
+          fill
         />
         <PianoKeyboard
           startMidi={START_MIDI}

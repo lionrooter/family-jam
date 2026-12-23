@@ -668,6 +668,8 @@ for (const [name, width, height] of [
     ensureScreenshotDir();
     await page.setViewportSize({ width, height });
     await page.goto('/kiosk?room=FIT01&e2e=1');
+    // Wider text than any real font: a wrapped line must shrink the notes, not push the keys down.
+    await page.addStyleTag({ content: '[data-testid="kiosk-view"] :is(h1,p){letter-spacing:.08em}' });
     const barTops: number[] = [];
     for (const station of ['book', 'song', 'jam']) {
       await page.getByTestId(`station-${station}`).click();
