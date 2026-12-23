@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { NoteEvent, SongSection } from '../types/music';
 import { midiToNoteName } from '../audio/pitchEngine';
 import { buildKeyboardLayout } from './PianoKeyboard';
@@ -15,6 +15,8 @@ interface FallingNotesCanvasProps {
   showFingerNumbers?: boolean;
   kioskMode?: boolean;
   heightClass?: string;
+  /** Take the height left over in a flex column instead of a fixed height. */
+  fill?: boolean;
   timeSignatureTop?: number;
   headerRight?: React.ReactNode;
 }
@@ -57,10 +59,24 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
   showFingerNumbers = true,
   kioskMode = false,
   heightClass = 'h-56 sm:h-64 lg:h-72',
+  fill = false,
   timeSignatureTop = 4,
   headerRight,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [drawnSize, setDrawnSize] = useState('');
+
+  // Redraw when only the size changed (rotation, or a longer lyric line while paused)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const observer = new ResizeObserver(() =>
+      setDrawnSize(`${canvas.clientWidth}x${canvas.clientHeight}`)
+    );
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, []);
+
   const keyMap = useMemo(() => {
     const layout = buildKeyboardLayout(startMidi, endMidi);
     const map = new Map<number, { leftPct: number; widthPct: number; isBlack: boolean }>();
@@ -79,7 +95,7 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const rect = canvas.getBoundingClientRect();
     const width = Math.max(300, Math.round(rect.width));
-    const height = Math.max(120, Math.round(rect.height));
+    const height = Math.max(96, Math.round(rect.height));
 
     if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
       canvas.width = Math.round(width * dpr);
@@ -238,11 +254,14 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
     showFingerNumbers,
     kioskMode,
     timeSignatureTop,
+    drawnSize,
   ]);
 
   return (
     <div
-      className="overflow-hidden rounded-t-2xl border border-b-0 border-slate-700/80 bg-slate-950"
+      className={`overflow-hidden rounded-t-2xl border border-b-0 border-slate-700/80 bg-slate-950 ${
+        fill ? 'flex flex-1 flex-col' : ''
+      }`}
       data-testid="falling-notes-stage"
     >
       {/* Legend placed cleanly outside playable note lanes */}
@@ -259,8 +278,8 @@ export const FallingNotesCanvas: React.FC<FallingNotesCanvasProps> = ({
         </div>
         {headerRight}
       </div>
-      <div className={`relative w-full ${heightClass}`}>
-        <canvas ref={canvasRef} className="block h-full w-full" />
+      <div className={`relative w-full ${fill ? 'min-h-24 flex-1' : heightClass}`}>
+        <canvas ref={canvasRef} className="absolute inset-0 block h-full w-full" />
       </div>
     </div>
   );

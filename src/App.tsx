@@ -30,6 +30,7 @@ import type {
   PitchReading,
   RemoteCommand,
   RoomSharedState,
+  StationMode,
   UserSettings,
 } from './types/music';
 import { SONGS, getSongById } from './data/songs';
@@ -177,6 +178,8 @@ const MODE_NAV: Array<{
 export const App: React.FC = () => {
   const initial = useMemo(() => parseInitialRoute(), []);
   const [mode, setMode] = useState<AppMode>(initial.mode);
+  // The piano screen opens in Book so playing from a paper book never starts a song.
+  const [stationMode, setStationMode] = useState<StationMode>('book');
   const [roomCode, setRoomCode] = useState<string>(initial.roomCode);
   const [songId, setSongId] = useState<string>(SONGS[0].id);
   const [settings, setSettings] = useState<UserSettings>(() => loadSettings());
@@ -321,6 +324,7 @@ export const App: React.FC = () => {
   const syncRef = useRef<RoomSyncClient | null>(null);
 
   const modeRef = useRef(mode);
+  const stationModeRef = useRef(stationMode);
   const songRef = useRef(song);
   const settingsRef = useRef(settings);
   const filteredNotesRef = useRef(filteredNotes);
@@ -332,6 +336,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+  useEffect(() => {
+    stationModeRef.current = stationMode;
+  }, [stationMode]);
   useEffect(() => {
     songRef.current = song;
   }, [song]);
@@ -493,6 +500,31 @@ export const App: React.FC = () => {
     [resetPlayback]
   );
 
+  // Opening the piano screen while a song plays keeps that song going.
+  const openMode = useCallback((next: AppMode) => {
+    if (next === 'kiosk' && isPlayingRef.current) setStationMode('song');
+    setMode(next);
+  }, []);
+
+  // Book and Jam never play a song, whichever screen or button started it.
+  useEffect(() => {
+    if (mode === 'kiosk' && stationMode !== 'song' && isPlaying) setIsPlaying(false);
+  }, [mode, stationMode, isPlaying]);
+
+  const selectLoopSection = useCallback(
+    (sectionId: string | null) => {
+      setLoopSectionId(sectionId);
+      const section = songRef.current.sections.find((s) => s.id === sectionId);
+      if (section) resetPlayback(section.startBeat, isPlayingRef.current);
+    },
+    [resetPlayback]
+  );
+
+  const restartLoopOrSong = useCallback(() => {
+    const section = songRef.current.sections.find((s) => s.id === loopSectionIdRef.current);
+    resetPlayback(section?.startBeat ?? 0, false);
+  }, [resetPlayback]);
+
   // Reflect mode & room in URL cleanly without full reloads
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -508,10 +540,12 @@ export const App: React.FC = () => {
   const handleNoteInput = useCallback(
     (midi: number, velocity: number, source: 'touch' | 'midi' | 'keyboard' | 'mic') => {
       const nowMs = Date.now();
+      const station = modeRef.current === 'kiosk' ? stationModeRef.current : null;
       void ensureAudioUnlocked();
       if (source !== 'mic') {
         lastSynthNoteAtMsRef.current = nowMs;
-        synthEngine.noteOn(midi, velocity, `${source}-${midi}`);
+        // In Book mode the real piano is the only sound (a USB piano would otherwise be doubled).
+        if (station !== 'book') synthEngine.noteOn(midi, velocity, `${source}-${midi}`);
       }
 
       setActiveNotes((prev) => {
@@ -583,6 +617,9 @@ export const App: React.FC = () => {
           }
         }
       }
+
+      // Book and Jam only listen: no song start and no scoring.
+      if (station === 'book' || station === 'jam') return;
 
       const currentMode = modeRef.current;
       const curSettings = settingsRef.current;
@@ -1180,12 +1217,14 @@ export const App: React.FC = () => {
           setHighlightedChord(cmd.chord);
           break;
         case 'selectSong':
+          if (modeRef.current === 'kiosk') setStationMode('song');
           handleSelectSong(cmd.songId);
           break;
         case 'setMode':
-          setMode(cmd.mode);
+          openMode(cmd.mode);
           break;
         case 'play':
+          if (modeRef.current === 'kiosk') setStationMode('song');
           void ensureAudioUnlocked();
           if (beatRef.current >= songRef.current.durationBeats - 0.1) {
             resetPlayback(0, true);
@@ -1213,7 +1252,7 @@ export const App: React.FC = () => {
           break;
       }
     },
-    [ensureAudioUnlocked, handleSelectSong, resetPlayback, updateSettings]
+    [ensureAudioUnlocked, handleSelectSong, openMode, resetPlayback, updateSettings]
   );
 
   const syncRole = mode === 'controller' || mode === 'companion' ? mode : 'display';
@@ -1516,7 +1555,7 @@ export const App: React.FC = () => {
                           key={item.id}
                           type="button"
                           onClick={() => {
-                            setMode(item.id);
+                            openMode(item.id);
                             setMobileMenuOpen(false);
                           }}
                           className={`flex min-h-[44px] w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-extrabold ${
@@ -1546,7 +1585,7 @@ export const App: React.FC = () => {
                     type="button"
                     data-testid={`nav-mode-${item.id}`}
                     aria-current={active ? 'page' : undefined}
-                    onClick={() => setMode(item.id)}
+                    onClick={() => openMode(item.id)}
                     className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl px-2 py-2 text-xs font-extrabold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-950 min-[1400px]:px-2.5 ${
                       active
                         ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
@@ -1693,7 +1732,8 @@ export const App: React.FC = () => {
 
       {/* Main Content Workspace */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-3 sm:px-5 sm:py-4">
-        {syncRole === 'display' && syncStatus.companionCount > 0 && (
+        {syncRole === 'display' && syncStatus.companionCount > 0 &&
+          !(mode === 'kiosk' && stationMode !== 'song') && (
           <LeadPalette liveJam={liveJam} onHighlight={setHighlightedChord} />
         )}
         {mode === 'companion' && (
@@ -1761,15 +1801,8 @@ export const App: React.FC = () => {
             activeAssignment={activeAssignment}
             onClearAssignment={handleClearAssignment}
             onTogglePlay={togglePlay}
-            onRestart={() => {
-              const sec = song.sections.find((s) => s.id === loopSectionId);
-              resetPlayback(sec?.startBeat ?? 0, false);
-            }}
-            onSetLoopSection={(id) => {
-              setLoopSectionId(id);
-              const sec = song.sections.find((s) => s.id === id);
-              if (sec) resetPlayback(sec.startBeat, isPlaying);
-            }}
+            onRestart={restartLoopOrSong}
+            onSetLoopSection={selectLoopSection}
             onUpdateSettings={updateSettings}
             onNoteDown={(m) => handleNoteInput(m, 0.85, 'touch')}
             onNoteUp={(m) => handleNoteRelease(m, 'touch')}
@@ -1824,6 +1857,14 @@ export const App: React.FC = () => {
 
         {mode === 'kiosk' && (
           <KioskView
+            stationMode={stationMode}
+            onSelectStation={setStationMode}
+            loopSectionId={loopSectionId}
+            onSetLoopSection={selectLoopSection}
+            liveJam={liveJam}
+            onHighlightChord={setHighlightedChord}
+            onOpenSongbook={() => setSongbookOpen(true)}
+            onOpenPairing={() => setPairModalOpen(true)}
             song={song}
             filteredNotes={filteredNotes}
             currentBeat={currentBeat}
@@ -1838,9 +1879,16 @@ export const App: React.FC = () => {
             recorderStatus={recorderStatus}
             recorderElapsedSec={recorderElapsedSec}
             autoRecordState={autoRecordState}
+            isMicStarting={isMicStarting}
+            recordingProblem={
+              archiveError ?? (recorderStatus === 'error' ? recorderMessage : null)
+            }
+            practiceSaved={savedSessions.some((s) => s.createdAt === recordedClip?.createdAt)}
+            onToggleAutoRecord={() => void toggleAutoRecord()}
+            onStopRecording={stopLessonRecording}
             onOpenLessons={() => setMode('lessons')}
             onTogglePlay={togglePlay}
-            onRestart={() => resetPlayback(0, false)}
+            onRestart={restartLoopOrSong}
             onToggleAutoStart={() =>
               updateSettings({ kioskAutoStart: !settings.kioskAutoStart })
             }

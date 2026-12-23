@@ -36,7 +36,7 @@ function chordLabel(symbol: string, instrument: InstrumentId, shift: number) {
   return instrument === 'piano' || instrument === 'vocals' ? transposeChordSymbol(symbol, shift) : symbol;
 }
 
-function chordTones(symbol: string, shift: number) {
+export function chordTones(symbol: string, shift: number) {
   const chord = getChordDefinition(symbol);
   const intervals = new Set(chord.guitar.midiVoicing.map(midi => (midi - chord.bassMidi) % 12));
   return [...intervals].sort((a, b) => a - b).map(offset => chord.bassMidi + 12 + offset + shift);
@@ -102,17 +102,18 @@ function Rhythm({ pattern, live = false, pulse }: {
 type Guide = ReturnType<typeof buildChimeInGuide>;
 type Highlight = (chord: string) => void;
 
-function Palette({ guide, active, onHighlight, instrument }: {
+export function Palette({ guide, active, onHighlight, instrument, large = false }: {
   guide: Guide;
   active: string | null;
   onHighlight: Highlight;
   instrument: InstrumentId;
+  large?: boolean;
 }) {
   return (
     <div className="grid grid-cols-4 gap-2">
       {guide.recommendedChords.map(symbol => (
         <button key={symbol} aria-pressed={active === symbol} data-testid={`fit-chord-${symbol}`}
-          className={control + ' min-w-14 bg-slate-800 !text-xl'}
+          className={control + ` min-w-14 bg-slate-800 ${large ? '!min-h-24 !text-4xl' : '!text-xl'}`}
           onClick={() => {
             void preview(symbol, instrument, guide.transposeSemitones);
             onHighlight(symbol);

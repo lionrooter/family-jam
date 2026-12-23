@@ -1,5 +1,8 @@
 export type AppMode = 'jam' | 'learn' | 'practice' | 'tuner' | 'lessons' | 'kiosk' | 'controller' | 'companion';
 
+/** What the piano screen (kiosk) is for right now. Only 'song' may start or score a song. */
+export type StationMode = 'book' | 'song' | 'jam';
+
 export type Difficulty = 'easy' | 'standard' | 'full';
 
 export type Hand = 'right' | 'left';

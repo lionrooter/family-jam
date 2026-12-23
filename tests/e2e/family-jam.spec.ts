@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
+import { chromium, expect, test, type Page } from '@playwright/test';
 
 const SCREENSHOT_DIR = path.resolve(process.cwd(), 'test-results', 'design-review');
 
@@ -523,4 +523,190 @@ test('Practice log download includes only saved session summaries', async ({ pag
   await button.click();
   const file = await download;
   expect(JSON.parse(fs.readFileSync(await file.path(), 'utf8'))).toEqual({ version: 1, sessions: [summary] });
+});
+
+type TestBridge = { __familyJamTest: { triggerMidiNote: (midi: number) => void } };
+
+async function playNotes(page: Page, notes: number[]) {
+  for (const midi of notes) {
+    await page.evaluate(m => (window as unknown as TestBridge).__familyJamTest.triggerMidiNote(m), midi);
+    await page.waitForTimeout(60);
+  }
+}
+
+test('Piano screen: Book records without starting a song, then Song, Loop and Jam by touch', async () => {
+  ensureScreenshotDir();
+  // A fake microphone lets the real recorder and on-device archive run headless.
+  const browser = await chromium.launch({
+    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+  });
+  const page = await browser.newPage({ viewport: { width: 1180, height: 820 }, hasTouch: true });
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  await page.addInitScript(() => {
+    const w = window as unknown as { voices: number };
+    const create = BaseAudioContext.prototype.createOscillator;
+    w.voices = 0;
+    BaseAudioContext.prototype.createOscillator = function () { w.voices++; return create.call(this); };
+  });
+  const voices = () => page.evaluate(() => (window as unknown as { voices: number }).voices);
+  const port = Number(process.env.E2E_PORT || 4195);
+  await page.goto(`http://127.0.0.1:${port}/kiosk?room=BOOK1&e2e=1`);
+  const view = page.getByTestId('kiosk-view');
+  const shot = (name: string) => page.screenshot({ path: path.join(SCREENSHOT_DIR, name) });
+
+  // Opens in Book. Real notes leave the song exactly where it was.
+  await expect(view).toHaveAttribute('data-station', 'book');
+  await expect(page.getByTestId('station-book')).toHaveAttribute('aria-pressed', 'true');
+  await playNotes(page, [60, 64, 67, 72]);
+  await expect(page.getByTestId('book-stage')).toContainText('Play from your book');
+  await expect(page.getByTestId('kiosk-play-btn')).toHaveCount(0);
+  expect(await voices()).toBe(0);
+  await page.getByTestId('station-song').tap();
+  await expect(page.getByTestId('kiosk-play-btn')).toHaveText('Start');
+  await expect(view).toContainText('Harmony 100%');
+  await page.getByTestId('station-book').tap();
+
+  // One tap to listen; playing starts the recording and the clip is saved.
+  await page.getByTestId('book-record-btn').tap();
+  await expect(page.getByTestId('book-stage')).toContainText('Ready when you are');
+  await playNotes(page, [60, 64, 67]);
+  await expect(page.getByTestId('book-stage')).toContainText('Recording your practice');
+  await expect(page.getByTestId('book-rec-time')).toHaveText('00:02');
+  await shot('14-ipad-1180x820-piano-book.png');
+  await expect(page.getByTestId('book-record-btn')).toHaveText('Stop and save');
+  await page.getByTestId('book-record-btn').tap();
+  await expect(page.getByTestId('book-stage')).toContainText('Practice saved');
+  await expect(page.getByTestId('book-problem')).toHaveCount(0);
+  await expect(page.getByTestId('book-record-btn')).toHaveText('Stop listening');
+  await page.getByTestId('book-record-btn').tap();
+  await expect(page.getByTestId('book-record-btn')).toHaveText('Record my practice');
+
+  // Loop is one tap from anywhere, and the song repeats inside the chosen part.
+  await page.getByTestId('station-loop').tap();
+  await expect(view).toHaveAttribute('data-station', 'song');
+  const picker = page.getByTestId('station-loop-picker');
+  await expect(picker).toBeVisible();
+  await shot('15-ipad-1180x820-piano-loop-picker.png');
+  await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
+  await expect(page.getByTestId('station-loop')).toBeFocused();
+  await page.getByTestId('kiosk-songbook-btn').tap();
+  await page.getByTestId('songbook-item-twinkle-little-star').tap();
+  await expect(page.getByRole('heading', { name: 'Twinkle, Twinkle, Little Star' })).toBeVisible();
+  await page.getByTestId('station-loop').tap();
+  await picker.getByRole('button', { name: 'Star Theme B' }).tap();
+  await expect(picker).toBeHidden();
+  await expect(page.getByTestId('station-loop')).toContainText('Star Theme B');
+
+  // In Song, the first note still starts the music. Leaving for Book or Jam stops it.
+  await playNotes(page, [67]);
+  await expect(page.getByTestId('kiosk-play-btn')).toHaveText('Pause');
+  await shot('16-ipad-1180x820-piano-song.png');
+  await page.getByTestId('station-jam').tap();
+  await expect(page.getByTestId('jam-stage')).toBeVisible();
+  await playNotes(page, [69, 76, 69, 76, 71, 76, 72, 76, 74, 76]);
+  await expect(page.getByTestId('jam-key')).toHaveText('A Minor');
+  expect(await voices()).toBeGreaterThan(0);
+  await page.getByTestId('fit-chord-F').tap();
+  await expect(page.getByTestId('fit-chord-F')).toHaveAttribute('aria-pressed', 'true');
+  await shot('17-ipad-1180x820-piano-jam.png');
+  await page.getByTestId('station-add-player').tap();
+  await expect(page.getByTestId('pair-modal')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('station-song').tap();
+  await expect(page.getByTestId('kiosk-play-btn')).toHaveText('Start');
+
+  // The saved practice reached the on-device archive.
+  await page.getByTestId('exit-kiosk-btn').tap();
+  await page.getByTestId('nav-mode-lessons').tap();
+  await expect(page.getByRole('button', { name: 'Export Practice Log JSON' })).toBeVisible();
+  expect(errors).toEqual([]);
+  await browser.close();
+});
+
+test('Piano screen loops the chosen part and lets a remote player start a song from Book', async ({ browser }) => {
+  const display = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const remote = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await display.goto('/kiosk?room=LOOP1&e2e=1');
+  await remote.goto('/controller?room=LOOP1&e2e=1');
+  await expect(remote.getByTestId('controller-sync-status')).toContainText('Synced (2)');
+
+  // Playing the piano cannot start a song in Book, but a deliberate remote tap can.
+  await playNotes(display, [60, 64, 67]);
+  await expect(remote.getByTestId('controller-play-pause')).toContainText('Play');
+  await remote.getByTestId('controller-play-pause').click();
+  await expect(display.getByTestId('kiosk-view')).toHaveAttribute('data-station', 'song');
+  await expect(display.getByTestId('kiosk-play-btn')).toHaveText('Pause');
+  await display.getByTestId('station-book').click();
+  await expect(remote.getByTestId('controller-play-pause')).toContainText('Play');
+
+  // Star Theme A is 8 beats (5 s). Past that, the words must still be from Theme A.
+  await remote.getByTestId('controller-song-twinkle-little-star').click();
+  await expect(display.getByTestId('kiosk-view')).toHaveAttribute('data-station', 'song');
+  await display.getByTestId('station-loop').click();
+  await display.getByTestId('station-loop-picker').getByRole('button', { name: 'Star Theme A' }).click();
+  await display.getByTestId('kiosk-play-btn').click();
+  await display.waitForTimeout(6500);
+  await expect(display.getByTestId('kiosk-play-btn')).toHaveText('Pause');
+  await expect(display.getByTestId('kiosk-view')).toContainText(/Twinkle, twinkle|How I wonder/i);
+
+  // Opening the piano screen mid-song keeps the song.
+  await display.getByTestId('exit-kiosk-btn').click();
+  await expect(display.getByTestId('play-pause-btn')).toContainText('Pause');
+  await display.getByTestId('nav-mode-kiosk').click();
+  await expect(display.getByTestId('kiosk-play-btn')).toHaveText('Pause');
+  await display.close();
+  await remote.close();
+});
+
+for (const [name, width, height] of [
+  ['portable', 1920, 1080], ['desktop', 1440, 900], ['laptop', 1366, 768], ['ipad', 1180, 820], ['phone', 390, 844],
+] as const) {
+  test(`Piano screen controls stay reachable at ${name} ${width}x${height}`, async ({ page }) => {
+    ensureScreenshotDir();
+    await page.setViewportSize({ width, height });
+    await page.goto('/kiosk?room=FIT01&e2e=1');
+    // Wider text than any real font: a wrapped line must shrink the notes, not push the keys down.
+    await page.addStyleTag({ content: '[data-testid="kiosk-view"] :is(h1,p){letter-spacing:.08em}' });
+    const barTops: number[] = [];
+    for (const station of ['book', 'song', 'jam']) {
+      await page.getByTestId(`station-${station}`).click();
+      const layout = await page.evaluate(() => {
+        const bar = document.querySelector('[data-testid="station-bar"]')!;
+        const buttons = [...bar.querySelectorAll('button')];
+        const keys = document.querySelector('[data-testid="piano-keyboard"]')?.getBoundingClientRect();
+        return {
+          sideways: document.documentElement.scrollWidth - innerWidth,
+          barTop: bar.getBoundingClientRect().top,
+          barBottom: bar.getBoundingClientRect().bottom,
+          spilled: [...document.querySelectorAll('[data-testid^="piano-key-"]')].flatMap(key =>
+            [...key.querySelectorAll('span')].filter(label => label.offsetWidth > key.clientWidth + 1).map(label => label.textContent)),
+          keysClear: !keys || keys.bottom <= bar.getBoundingClientRect().top,
+          bad: buttons.filter(b => b.offsetHeight < 72 || b.scrollWidth > b.clientWidth + 1).map(b => b.textContent),
+        };
+      });
+      expect(layout.sideways).toBe(0);
+      expect(layout.barBottom).toBeLessThanOrEqual(height);
+      expect(layout.bad).toEqual([]);
+      expect(layout.keysClear).toBe(true);
+      expect(layout.spilled).toEqual([]);
+      barTops.push(layout.barTop);
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `station-${name}-${station}.png`) });
+    }
+    expect(new Set(barTops).size).toBe(1);
+  });
+}
+
+test('Piano screen Book explains a blocked microphone and still never starts a song', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException('blocked', 'NotAllowedError'));
+  });
+  await page.goto('/kiosk?room=DENY1&e2e=1');
+  await page.getByTestId('book-record-btn').click();
+  await expect(page.getByTestId('global-mic-error')).toBeVisible();
+  await expect(page.getByTestId('book-record-btn')).toHaveText('Record my practice');
+  await playNotes(page, [60, 64, 67]);
+  await expect(page.getByTestId('book-stage')).toContainText('Play from your book');
 });
