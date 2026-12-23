@@ -197,7 +197,7 @@ export const KioskView: React.FC<KioskViewProps> = (props) => {
         role="group"
         aria-label="Piano screen controls"
         data-testid="station-bar"
-        className="sticky bottom-0 z-20 flex flex-wrap gap-2 rounded-3xl border border-slate-700 bg-slate-950 p-2 shadow-2xl"
+        className="sticky bottom-[calc(0.75rem+max(0.75rem,env(safe-area-inset-bottom)))] z-20 flex flex-wrap gap-2 rounded-3xl border border-slate-700 bg-slate-950 p-2 shadow-2xl sm:bottom-[calc(1rem+max(0.75rem,env(safe-area-inset-bottom)))]"
       >
         {showLoopPicker && (
           <div
@@ -434,7 +434,7 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
   onNoteUp,
 }) => {
   const chordIndex = Math.max(0, song.chords.filter((c) => currentBeat >= c.startBeat).length - 1);
-  const activeChord = song.chords[chordIndex];
+  const activeChord = song.chords[chordIndex] ?? { symbol: 'C' };
   const followingChord = song.chords[chordIndex + 1] ?? null;
   // At the end of a loop, the next chord is the first one of that part.
   const nextChord =
@@ -457,11 +457,11 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
   return (
     <div className="space-y-3">
       <section className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-2">
-        <div className="min-w-0 flex-1 basis-72">
+        <div className="min-w-0 flex-1 basis-40 sm:basis-72">
           <h1 className="truncate text-xl font-bold text-slate-300">
             {song.title}
           </h1>
-          <p className="mt-1 text-2xl font-black tracking-tight text-white lg:text-4xl">
+          <p className="mt-1 text-xl font-black tracking-tight text-white sm:text-2xl lg:text-4xl">
             {!isPlaying && settings.kioskAutoStart
               ? 'Play any note to start'
               : (activeLyric?.text ?? song.subtitle)}
@@ -470,15 +470,15 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
             {Math.round(song.bpm * settings.tempoMultiplier)} BPM · Harmony {score.harmonyPercent}%
           </p>
         </div>
-        <div className="flex items-center gap-3 text-center">
-          <div className="min-w-24 rounded-2xl bg-emerald-400/15 px-5 py-2">
+        <div className="flex items-center text-center sm:gap-3">
+          <div className="rounded-2xl bg-emerald-400/15 px-3 py-2 sm:min-w-24 sm:px-5">
             <div className="text-sm font-bold text-emerald-200">Chord now</div>
-            <div className="text-5xl font-black text-white" data-testid="kiosk-current-chord">
+            <div className="text-4xl font-black text-white sm:text-5xl" data-testid="kiosk-current-chord">
               {activeChord.symbol}
             </div>
           </div>
           {nextChord && (
-            <div className="min-w-20 px-3 py-2">
+            <div className="px-3 py-2 sm:min-w-20">
               <div className="text-sm font-bold text-slate-300">Next</div>
               <div className="text-3xl font-black text-amber-300">{nextChord.symbol}</div>
             </div>
@@ -499,7 +499,7 @@ const SongStage: React.FC<KioskViewProps & { loopSection: Song['sections'][numbe
           showFingerNumbers
           kioskMode
           timeSignatureTop={song.timeSignature[0]}
-          heightClass="h-[clamp(10rem,calc(100dvh-37rem),36rem)]"
+          heightClass="h-[clamp(8rem,calc(100dvh-42rem),36rem)] sm:h-[clamp(10rem,calc(100dvh-37rem),36rem)]"
         />
         <PianoKeyboard
           startMidi={START_MIDI}

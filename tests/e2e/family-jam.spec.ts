@@ -668,6 +668,7 @@ for (const [name, width, height] of [
     ensureScreenshotDir();
     await page.setViewportSize({ width, height });
     await page.goto('/kiosk?room=FIT01&e2e=1');
+    const barTops: number[] = [];
     for (const station of ['book', 'song', 'jam']) {
       await page.getByTestId(`station-${station}`).click();
       const layout = await page.evaluate(() => {
@@ -676,7 +677,10 @@ for (const [name, width, height] of [
         const keys = document.querySelector('[data-testid="piano-keyboard"]')?.getBoundingClientRect();
         return {
           sideways: document.documentElement.scrollWidth - innerWidth,
+          barTop: bar.getBoundingClientRect().top,
           barBottom: bar.getBoundingClientRect().bottom,
+          spilled: [...document.querySelectorAll('[data-testid^="piano-key-"]')].flatMap(key =>
+            [...key.querySelectorAll('span')].filter(label => label.offsetWidth > key.clientWidth + 1).map(label => label.textContent)),
           keysClear: !keys || keys.bottom <= bar.getBoundingClientRect().top,
           bad: buttons.filter(b => b.offsetHeight < 72 || b.scrollWidth > b.clientWidth + 1).map(b => b.textContent),
         };
@@ -684,9 +688,12 @@ for (const [name, width, height] of [
       expect(layout.sideways).toBe(0);
       expect(layout.barBottom).toBeLessThanOrEqual(height);
       expect(layout.bad).toEqual([]);
-      if (width >= 1180) expect(layout.keysClear).toBe(true);
+      expect(layout.keysClear).toBe(true);
+      expect(layout.spilled).toEqual([]);
+      barTops.push(layout.barTop);
       await page.screenshot({ path: path.join(SCREENSHOT_DIR, `station-${name}-${station}.png`) });
     }
+    expect(new Set(barTops).size).toBe(1);
   });
 }
 
